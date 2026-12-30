@@ -9,8 +9,16 @@ export async function rebootAndDisconnect(): Promise<void> {
 }
 
 export async function rebootToDfuAndDisconnect(): Promise<void> {
-  await rebootToDfu();
-  await sleep(150);
+  // Block serial auto-reconnect before issuing `sd` regardless of whether the
+  // user triggered DFU from DfuPage or QuickActions.
+  serialService.setDfuMode(true);
+  try {
+    await rebootToDfu();
+  } catch {
+    // Expected if the board drops USB immediately upon executing `sd`.
+  }
+  // Release the COM handle right away so Windows PnP finishes tearing down the
+  // CDC interface before the STM32 ROM bootloader enumerates 0483:DF11.
   await serialService.disconnect().catch(() => undefined);
 }
 

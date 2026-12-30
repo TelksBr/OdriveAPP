@@ -48,14 +48,23 @@ export function DfuPage() {
       }
     };
 
+    const onUsbDisconnect = (event: Event) => {
+      const usbEvent = event as { device?: { vendorId: number; productId: number } };
+      if (usbEvent.device?.vendorId === 0x0483 && usbEvent.device?.productId === 0xdf11 && mounted) {
+        setBootloader('');
+      }
+    };
+
     if (typeof navigator !== 'undefined' && 'usb' in navigator && navigator.usb) {
       navigator.usb.addEventListener('connect', onUsbConnect);
+      navigator.usb.addEventListener('disconnect', onUsbDisconnect);
     }
 
     return () => {
       mounted = false;
       if (typeof navigator !== 'undefined' && 'usb' in navigator && navigator.usb) {
         navigator.usb.removeEventListener('connect', onUsbConnect);
+        navigator.usb.removeEventListener('disconnect', onUsbDisconnect);
       }
     };
   }, [report, state.locale]);

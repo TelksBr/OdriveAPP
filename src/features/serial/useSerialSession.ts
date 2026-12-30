@@ -86,16 +86,17 @@ export function useSerialSession() {
   }, []);
 
   useEffect(() => {
-    if (
-      !state.serialSupported ||
-      !state.autoReconnect ||
-      state.connected ||
-      state.connecting ||
-      state.busy ||
-      autoReconnectBlockedRef.current
-    ) {
-      return undefined;
-    }
+      if (
+        !state.serialSupported ||
+        !state.autoReconnect ||
+        state.connected ||
+        state.connecting ||
+        state.busy ||
+        autoReconnectBlockedRef.current ||
+        serialService.isDfuMode()
+      ) {
+        return undefined;
+      }
 
     let cancelled = false;
     let timer = 0;
@@ -105,6 +106,9 @@ export function useSerialSession() {
       dispatch({ type: 'set-reconnecting', reconnecting: true });
       try {
         while (!cancelled) {
+          if (serialService.isDfuMode()) {
+            return;
+          }
           if (reconnectInFlightRef.current) {
             await new Promise<void>((resolve) => {
               timer = window.setTimeout(resolve, delayMs);
@@ -161,6 +165,7 @@ export function useSerialSession() {
         return;
       }
       autoReconnectBlockedRef.current = false;
+      serialService.setDfuMode(false);
       dispatch({ type: 'set-connecting', connecting: true });
       toastKey(dispatch, state.locale, 'serialConnecting', 'info');
       await serialService.connect({ allowPicker: true });
@@ -181,6 +186,7 @@ export function useSerialSession() {
     }
     try {
       autoReconnectBlockedRef.current = false;
+      serialService.setDfuMode(false);
       dispatch({ type: 'set-connecting', connecting: true });
       toastKey(dispatch, state.locale, 'serialConnecting', 'info');
       await serialService.connect({ portName, allowPicker: false });

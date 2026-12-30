@@ -111,7 +111,9 @@ export class DfuService {
           err instanceof DOMException &&
           (err.name === 'NotFoundError' || err.message.includes('No device selected'))
         ) {
-          throw new Error('Nenhum dispositivo selecionado. Aguarde a re-enumeração e tente novamente.');
+          throw new Error(
+            'Nenhum bootloader selecionado. Se "STM32 Bootloader" já estiver conectado no Windows mas não aparecer no seletor, reinicie o navegador (edge://restart ou chrome://restart) sem desconectar o USB e clique em Procurar bootloader novamente.',
+          );
         }
         throw err;
       }
