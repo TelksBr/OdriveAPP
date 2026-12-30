@@ -127,8 +127,16 @@ export async function unifiedSave({
   }
 
   let ffbSaved = !hasFfbWrites;
+  let wasClosedLoop = false;
 
   await serialService.runAtomic(async () => {
+    try {
+      const stateRaw = await serialService.commandNow('r axis0.current_state', true, 1200);
+      wasClosedLoop = Number.parseInt(normalizeReply(stateRaw).trim(), 10) === 8;
+    } catch {
+      wasClosedLoop = false;
+    }
+
     onProgress?.('disarming');
     await serialService.writeOdriveNow('w axis0.requested_state 1', false);
     await sleep(300);
@@ -154,6 +162,18 @@ export async function unifiedSave({
     }
 
     if (!hasOdriveWrites) {
+      if (wasClosedLoop) {
+        try {
+          const errRaw = await serialService.commandNow('r axis0.error', true, 1200);
+          const axisErr = Number.parseInt(normalizeReply(errRaw).trim(), 10);
+          if (axisErr === 0) {
+            await serialService.writeOdriveNow('w axis0.requested_state 8', false);
+            await sleep(150);
+          }
+        } catch {
+          // Leave motor safely in IDLE if re-arm check fails
+        }
+      }
       return;
     }
 

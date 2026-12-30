@@ -1,6 +1,7 @@
 import type { ConfigField } from '../config/fieldCatalog';
 import { applyField, normalizeReply } from './BoardProtocol';
 import { serialService } from '../serial/SerialService';
+import { sleep } from '../../shared/sleep';
 
 export interface ConfigApplyResult {
   applied: Record<string, string>;
@@ -11,14 +12,52 @@ export interface ConfigApplyResult {
 
 /** Persist FFB wheel params to emulated EEPROM — does not reboot. */
 export async function persistFfbEeprom(opts?: { now?: boolean }): Promise<boolean> {
-  try {
-    const send = opts?.now ? serialService.commandNow.bind(serialService) : serialService.sendCommand.bind(serialService);
-    const raw = await send('sys.save!', true, 12000);
-    const normalized = normalizeReply(raw).trim().toUpperCase();
-    return normalized === 'OK' || normalized.endsWith('OK');
-  } catch {
-    return false;
+  if (opts?.now) {
+    try {
+      const raw = await serialService.commandNow('sys.save!', true, 12000);
+      const normalized = normalizeReply(raw).trim().toUpperCase();
+      return normalized === 'OK' || normalized.endsWith('OK');
+    } catch {
+      return false;
+    }
   }
+
+  let saved = false;
+  await serialService.runAtomic(async () => {
+    let wasClosedLoop = false;
+    try {
+      const stateRaw = await serialService.commandNow('r axis0.current_state', true, 1200);
+      wasClosedLoop = Number.parseInt(normalizeReply(stateRaw).trim(), 10) === 8;
+    } catch {
+      wasClosedLoop = false;
+    }
+
+    if (wasClosedLoop) {
+      await serialService.writeOdriveNow('w axis0.requested_state 1', false);
+      await sleep(150);
+    }
+
+    try {
+      const raw = await serialService.commandNow('sys.save!', true, 12000);
+      const normalized = normalizeReply(raw).trim().toUpperCase();
+      saved = normalized === 'OK' || normalized.endsWith('OK');
+    } catch {
+      saved = false;
+    }
+
+    if (wasClosedLoop) {
+      try {
+        const errRaw = await serialService.commandNow('r axis0.error', true, 1200);
+        if (Number.parseInt(normalizeReply(errRaw).trim(), 10) === 0) {
+          await serialService.writeOdriveNow('w axis0.requested_state 8', false);
+          await sleep(100);
+        }
+      } catch {
+        // Leave in IDLE if error query fails
+      }
+    }
+  });
+  return saved;
 }
 
 /** Apply one or more config fields with protocol-aware persistence (Config UI / Inputs). */

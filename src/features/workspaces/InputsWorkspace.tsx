@@ -18,6 +18,7 @@ import type { NtcThermistorPreset } from '../inputs/ntcThermistorPresets';
 import { translate } from '../../i18n/messages';
 import { SectionHeader } from '../../shared/ui';
 import { toast } from '../../shared/toastActions';
+import { useConfirm } from '../../shared/ConfirmDialog';
 
 const THERMISTOR_CONFIG_PATHS = [
   'axis0.motor.motor_thermistor.config.gpio_pin',
@@ -32,6 +33,7 @@ const THERMISTOR_CONFIG_PATHS = [
 
 export function InputsWorkspace() {
   const { state, dispatch } = useAppState();
+  const confirm = useConfirm();
   const channels = useMemo(() => GPIO_CHANNELS.map(createGpioChannel), []);
 
   const thermistorPin = state.fieldValues['axis0.motor.motor_thermistor.config.gpio_pin'] || '4';
@@ -211,7 +213,10 @@ export function InputsWorkspace() {
       return;
     }
     if (
-      !window.confirm(translate(state.locale, 'inputsResetMinMaxConfirm', { n: channel.gpio }))
+      !(await confirm({
+        message: translate(state.locale, 'inputsResetMinMaxConfirm', { n: channel.gpio }),
+        danger: true,
+      }))
     ) {
       return;
     }
@@ -255,7 +260,7 @@ export function InputsWorkspace() {
 
       <div className="inputs-kpis">
         <InputKpi label={translate(state.locale, 'inputsConfiguredAxes')} value={String(analogCount)} />
-        <InputKpi label={translate(state.locale, 'inputsLiveSignals')} value={`${liveCount}/4`} tone={liveCount > 0 ? 'ok' : 'neutral'} />
+        <InputKpi label={translate(state.locale, 'inputsLiveSignals')} value={`${liveCount}/${channels.length}`} tone={liveCount > 0 ? 'ok' : 'neutral'} />
         <InputKpi label={translate(state.locale, 'inputsDirtyChannels')} value={String(dirtyCount)} tone={dirtyCount > 0 ? 'warn' : 'ok'} />
       </div>
 

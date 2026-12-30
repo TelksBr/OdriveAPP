@@ -95,7 +95,7 @@ export function DashboardPage() {
               >
                 <div style={{ fontSize: '48px', opacity: 0.8 }}>🏎️</div>
                 <span className="muted" style={{ fontSize: '13px' }}>
-                  Visualizador 3D indisponível (Modo 2D ativo)
+                  {translate(state.locale, 'wheelViewerUnavailable')}
                 </span>
               </div>
             }
@@ -112,7 +112,12 @@ export function DashboardPage() {
                 </div>
               }
             >
-              <WheelViewer positionDegRef={live.positionDegRef} connected={state.connected} height={340} />
+              <WheelViewer
+                positionDegRef={live.positionDegRef}
+                connected={state.connected}
+                locale={state.locale}
+                height={340}
+              />
             </Suspense>
           </WheelErrorBoundary>
 

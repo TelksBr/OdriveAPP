@@ -9,8 +9,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import * as THREE from 'three';
-import { useAppState } from '../../app/AppState';
-import { translate } from '../../i18n/messages';
+import { translate, type Locale } from '../../i18n/messages';
 import { usePageVisible } from '../../shared/usePageVisible';
 import { configureWheelMaterials } from './wheelMaterials';
 import {
@@ -74,13 +73,14 @@ function prepareWheelMesh(fbx: THREE.Group): number {
 interface WheelViewerProps {
   positionDegRef: React.MutableRefObject<number | null>;
   connected: boolean;
+  locale: Locale;
   height?: number;
 }
 
 const BG = new THREE.Color(0x050508);
 
 function WheelEnvironment({ settings }: { settings: WheelRenderSettings }) {
-  const { gl, scene } = useThree();
+  const { gl, scene, invalidate } = useThree();
 
   useEffect(() => {
     const pmrem = new THREE.PMREMGenerator(gl);
@@ -95,30 +95,32 @@ function WheelEnvironment({ settings }: { settings: WheelRenderSettings }) {
     }
 
     room.dispose();
+    invalidate();
 
     return () => {
       scene.environment = null;
       envMap.dispose();
       pmrem.dispose();
     };
-  }, [gl, scene, settings.environmentIntensity]);
+  }, [gl, scene, settings.environmentIntensity, invalidate]);
 
   return null;
 }
 
 function WheelRendererSetup({ settings }: { settings: WheelRenderSettings }) {
-  const { gl } = useThree();
+  const { gl, invalidate } = useThree();
 
   useEffect(() => {
     gl.setPixelRatio(wheelCanvasDpr(settings));
     gl.toneMappingExposure = settings.toneMappingExposure;
-  }, [gl, settings]);
+    invalidate();
+  }, [gl, settings, invalidate]);
 
   return null;
 }
 
 function WheelPostProcessing({ settings }: { settings: WheelRenderSettings }) {
-  const { gl, scene, camera, size } = useThree();
+  const { gl, scene, camera, size, invalidate } = useThree();
   const composerRef = useRef<EffectComposer | null>(null);
 
   useEffect(() => {
@@ -133,12 +135,13 @@ function WheelPostProcessing({ settings }: { settings: WheelRenderSettings }) {
     composer.setPixelRatio(wheelComposerDpr(settings));
     composer.setSize(size.width, size.height);
     composerRef.current = composer;
+    invalidate();
 
     return () => {
       composer.dispose();
       composerRef.current = null;
     };
-  }, [settings.smaa, gl, scene, camera, settings]);
+  }, [settings.smaa, gl, scene, camera, settings, invalidate]);
 
   useEffect(() => {
     const composer = composerRef.current;
@@ -148,11 +151,44 @@ function WheelPostProcessing({ settings }: { settings: WheelRenderSettings }) {
 
     composer.setPixelRatio(wheelComposerDpr(settings));
     composer.setSize(size.width, size.height);
-  }, [settings, settings.smaa, size.width, size.height]);
+    invalidate();
+  }, [settings, settings.smaa, size.width, size.height, invalidate]);
 
   useFrame(() => {
     composerRef.current?.render();
   }, settings.smaa ? 1 : 0);
+
+  return null;
+}
+
+/** Invalidate on-demand WebGL rendering only when wheel angle actually changes. */
+function WheelDemandDriver({
+  positionDegRef,
+  active,
+}: {
+  positionDegRef: React.MutableRefObject<number | null>;
+  active: boolean;
+}) {
+  const { invalidate } = useThree();
+
+  useEffect(() => {
+    invalidate();
+    if (!active) {
+      return undefined;
+    }
+    let rafId = 0;
+    let lastDeg: number | null = positionDegRef.current;
+    const tick = () => {
+      const deg = positionDegRef.current;
+      if (deg !== null && (lastDeg === null || Math.abs(deg - lastDeg) > 0.01)) {
+        lastDeg = deg;
+        invalidate();
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [active, invalidate, positionDegRef]);
 
   return null;
 }
@@ -166,7 +202,7 @@ function WheelMesh({
   settings: WheelRenderSettings;
   onReady: () => void;
 }) {
-  const { gl } = useThree();
+  const { gl, invalidate } = useThree();
   const fbx = useLoader(FBXLoader, WHEEL_MODEL, (loader) => {
     loader.setResourcePath(WHEEL_TEXTURES);
   });
@@ -181,6 +217,7 @@ function WheelMesh({
       const nextScale = prepareWheelMesh(fbx);
       setScale(nextScale);
       onReady();
+      invalidate();
     };
 
     const idleId =
@@ -196,12 +233,13 @@ function WheelMesh({
         window.clearTimeout(idleId as number);
       }
     };
-  }, [fbx, onReady]);
+  }, [fbx, onReady, invalidate]);
 
   useEffect(() => {
     if (scale === null) return;
-    configureWheelMaterials(fbx, settings, maxAnisotropy);
-  }, [fbx, settings, maxAnisotropy, scale]);
+    configureWheelMaterials(fbx, settings, maxAnisotropy, () => invalidate());
+    invalidate();
+  }, [fbx, settings, maxAnisotropy, scale, invalidate]);
 
   useFrame(() => {
     if (!groupRef.current) return;
@@ -224,29 +262,31 @@ function WheelMesh({
 const WheelScene = memo(function WheelScene({
   positionDegRef,
   connected,
+  renderActive,
   settings,
   modelReady,
   onModelReady,
 }: {
   positionDegRef: React.MutableRefObject<number | null>;
   connected: boolean;
+  renderActive: boolean;
   settings: WheelRenderSettings;
   modelReady: boolean;
   onModelReady: () => void;
 }) {
-  const bgSet = useRef(false);
-  useFrame(({ scene }) => {
-    if (!bgSet.current) {
-      scene.background = BG;
-      bgSet.current = true;
-    }
-  });
+  const { scene, invalidate } = useThree();
+
+  useEffect(() => {
+    scene.background = BG;
+    invalidate();
+  }, [scene, connected, modelReady, invalidate]);
 
   return (
     <>
       <PerspectiveCamera makeDefault position={[0, 0, 2.65]} fov={36} />
       <WheelRendererSetup settings={settings} />
       <WheelPostProcessing settings={settings} />
+      <WheelDemandDriver positionDegRef={positionDegRef} active={connected && renderActive} />
       {modelReady && <WheelEnvironment settings={settings} />}
 
       <Suspense fallback={null}>
@@ -294,9 +334,9 @@ class WheelErrorBoundary extends Component<WheelErrorBoundaryProps, WheelErrorBo
 export const WheelViewer = memo(function WheelViewer({
   positionDegRef,
   connected,
+  locale,
   height = 340,
 }: WheelViewerProps) {
-  const { state } = useAppState();
   const pageVisible = usePageVisible();
   const [modelReady, setModelReady] = useState(false);
   const renderActive = pageVisible;
@@ -351,7 +391,7 @@ export const WheelViewer = memo(function WheelViewer({
         }
       >
         <Canvas
-          frameloop={renderActive ? 'always' : 'never'}
+          frameloop={renderActive ? 'demand' : 'never'}
           dpr={wheelCanvasDpr(WHEEL_RENDER_SETTINGS)}
           resize={{ scroll: false, debounce: { scroll: 0, resize: 0 } }}
           gl={{
@@ -375,6 +415,7 @@ export const WheelViewer = memo(function WheelViewer({
           <WheelScene
             positionDegRef={positionDegRef}
             connected={connected}
+            renderActive={renderActive}
             settings={WHEEL_RENDER_SETTINGS}
             modelReady={modelReady}
             onModelReady={onModelReady}
@@ -386,7 +427,7 @@ export const WheelViewer = memo(function WheelViewer({
         <div className="wheel-viewer-loading" aria-busy="true" aria-live="polite">
           <div className="wheel-viewer-spinner" />
           <span className="wheel-viewer-loading-label">
-            {translate(state.locale, 'wheelModelLoading')}
+            {translate(locale, 'wheelModelLoading')}
           </span>
         </div>
       )}
@@ -394,7 +435,7 @@ export const WheelViewer = memo(function WheelViewer({
       {modelReady && !connected && (
         <div className="wheel-viewer-overlay">
           <span className="wheel-viewer-overlay-label">
-            {translate(state.locale, 'wheelNoConnection')}
+            {translate(locale, 'wheelNoConnection')}
           </span>
         </div>
       )}

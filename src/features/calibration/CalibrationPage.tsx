@@ -3,6 +3,7 @@ import { useAppState } from '../../app/AppState';
 import { translate } from '../../i18n/messages';
 import { axisStateLabel } from '../../i18n/fieldMeta';
 import { SectionHeader } from '../../shared/ui';
+import { useConfirm } from '../../shared/ConfirmDialog';
 import { calibrationAxisActions } from './calibrationActions';
 import { clearErrors, runAxisState } from './calibrationRunner';
 import { applyAs5047Preset, zeroWheel } from './calibrationPresets';
@@ -24,6 +25,7 @@ import { NtcCalculatorModal } from './NtcCalculatorModal';
 
 export function CalibrationPage() {
   const { state, dispatch } = useAppState();
+  const confirm = useConfirm();
   const locale = state.locale;
   const [ntcOpen, setNtcOpen] = useState(false);
   const [liveStatus, setLiveStatus] = useState<CalibrationLiveStatus | null>(null);
@@ -135,14 +137,16 @@ export function CalibrationPage() {
                   type="button"
                   disabled={state.busy}
                   onClick={() => {
-                    if (window.confirm(translate(locale, 'encoderAs5047Confirm'))) {
-                      applyAs5047Preset(dispatch);
-                      dispatch({
-                        type: 'append-log',
-                        direction: 'info',
-                        message: translate(locale, 'calAs5047PresetStaged'),
-                      });
-                    }
+                    void (async () => {
+                      if (await confirm({ message: translate(locale, 'encoderAs5047Confirm') })) {
+                        applyAs5047Preset(dispatch);
+                        dispatch({
+                          type: 'append-log',
+                          direction: 'info',
+                          message: translate(locale, 'calAs5047PresetStaged'),
+                        });
+                      }
+                    })();
                   }}
                 >
                   {translate(locale, 'encoderAs5047Preset')}

@@ -19,8 +19,6 @@ if (isDesktopApp()) {
       }
     });
   }
-} else if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').catch(() => undefined);
 }
 
 interface ErrorBoundaryProps {
@@ -76,3 +74,5 @@ createRoot(document.getElementById('root')!).render(
     </RootErrorBoundary>
   </StrictMode>,
 );
+
+(window as unknown as { __wfBootComplete?: () => void }).__wfBootComplete?.();

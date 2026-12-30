@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState } from '../../app/AppState';
 import { translate, type Locale } from '../../i18n/messages';
 import { Card, SectionHeader } from '../../shared/ui';
@@ -126,7 +126,7 @@ function countActiveEffects(running: Record<EffectKey, boolean>): number {
 export function FfbTestPage() {
   const { state, dispatch } = useAppState();
   const locale = state.locale;
-  const effects = getEffects(locale);
+  const effects = useMemo(() => getEffects(locale), [locale]);
   const hid = useHidConnection(locale);
   const [running, setRunning] = useState<Record<EffectKey, boolean>>(() => readRunningFromService());
   const [values, setValues] = useState<Record<EffectKey, number>>({
@@ -137,6 +137,9 @@ export function FfbTestPage() {
   const [telemetryEnabled, setTelemetryEnabled] = useState(true);
   const [intervalMs, setIntervalMs] = useState(250);
   const [windowMs, setWindowMs] = useState(60_000);
+  const pendingEffectParamsRef = useRef<Partial<Record<EffectKey, EffectParams>>>({});
+  const pendingGainRef = useRef<number | null>(null);
+  const sliderRafRef = useRef<number | null>(null);
 
   const localizedMotionSeries = useMemo(() => localizedSeries(locale, motionSeries), [locale]);
 
@@ -161,6 +164,9 @@ export function FfbTestPage() {
 
   useEffect(() => {
     return () => {
+      if (sliderRafRef.current !== null) {
+        cancelAnimationFrame(sliderRafRef.current);
+      }
       if (hidFfbService.connected) {
         void hidFfbService.stopAll();
       }
@@ -208,32 +214,67 @@ export function FfbTestPage() {
     });
   }
 
-  async function updateValue(key: EffectKey, value: number) {
+  function scheduleSliderFlush() {
+    if (sliderRafRef.current !== null) {
+      return;
+    }
+    sliderRafRef.current = requestAnimationFrame(() => {
+      sliderRafRef.current = null;
+      const queuedEffects = pendingEffectParamsRef.current;
+      pendingEffectParamsRef.current = {};
+      const queuedGain = pendingGainRef.current;
+      pendingGainRef.current = null;
+
+      void wrapAsync(async () => {
+        if (!hidFfbService.connected) return;
+        for (const key of EFFECT_KEYS) {
+          const params = queuedEffects[key];
+          if (params && hidFfbService.isRunning(key)) {
+            await hidFfbService.startEffect(key, params);
+          }
+        }
+        if (queuedGain !== null) {
+          for (const key of EFFECT_KEYS) {
+            if (hidFfbService.isRunning(key)) {
+              await hidFfbService.updateEffectGain(key, queuedGain);
+            }
+          }
+        }
+      });
+    });
+  }
+
+  function updateValue(key: EffectKey, value: number) {
     setValues((prev) => ({ ...prev, [key]: value }));
     if (running[key] && hidFfbService.connected) {
-      await wrapAsync(async () => {
-        await hidFfbService.startEffect(key, buildEffectParams(key, value, secondaryValues[key], effectGainPct));
-      });
+      pendingEffectParamsRef.current[key] = buildEffectParams(
+        key,
+        value,
+        secondaryValues[key],
+        effectGainPct,
+      );
+      scheduleSliderFlush();
     }
   }
 
-  async function updateSecondaryValue(key: EffectKey, value: number) {
+  function updateSecondaryValue(key: EffectKey, value: number) {
     setSecondaryValues((prev) => ({ ...prev, [key]: value }));
     if (running[key] && hidFfbService.connected) {
-      await wrapAsync(async () => {
-        await hidFfbService.startEffect(key, buildEffectParams(key, values[key], value, effectGainPct));
-      });
+      pendingEffectParamsRef.current[key] = buildEffectParams(
+        key,
+        values[key],
+        value,
+        effectGainPct,
+      );
+      scheduleSliderFlush();
     }
   }
 
-  async function updateEffectGain(value: number) {
+  function updateEffectGain(value: number) {
     setEffectGainPct(value);
     if (!hid.connected) return;
-    await wrapAsync(async () => {
-      for (const key of EFFECT_KEYS) {
-        if (running[key]) await hidFfbService.updateEffectGain(key, value);
-      }
-    });
+    pendingGainRef.current = value;
+    scheduleSliderFlush();
   }
 
   return (

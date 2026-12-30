@@ -1,5 +1,7 @@
 import { serialService } from '../serial/SerialService';
 import { hidFfbService } from '../hid/HidFfbService';
+import { HID_INPUT_REPORT_ID, parseHidInputFrame } from '../telemetry/hidInputReport';
+import { sleep } from '../../shared/sleep';
 import {
   PT_BLOCK,
   PT_BREAKAWAY_DEG_THRESHOLD,
@@ -19,11 +21,29 @@ import {
   PT_REACH_FRACTION,
   PT_STABILIZE_MS,
   PT_STABLE_SAMPLES,
-  PT_TYPE,
 } from './perfTestConstants';
 import { createPerfTestHid } from './perfTestHid';
 import { computePerfTestResults } from './perfTestMath';
 import type { IqSample, PerfHwParams, PerfSample, PerfTestResults, PerfTestRunnerCallbacks } from './perfTestTypes';
+
+/** Parse ODrive ASCII error reply (decimal by default, or 0x-prefixed hex). */
+export function parseOdriveDecimalError(raw: string | null): number {
+  if (!raw) return 0;
+  const token = raw.trim().split(/\s+/)[0] ?? '';
+  if (!token) return 0;
+  const parsed = /^0x/i.test(token)
+    ? Number.parseInt(token, 16)
+    : Number.parseInt(token, 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Choose HID Constant Force launch sign opposite to the push force that drove
+ * the wheel from center to the endstop in Phase 3 (handles axis.invert / axis.ffbinvert).
+ */
+export function chooseLaunchDirection(_endStopPos: number, pushSign: 1 | -1): 1 | -1 {
+  return pushSign === 1 ? -1 : 1;
+}
 
 async function readOpenFFBoard(path: string): Promise<string | null> {
   try {
@@ -64,9 +84,10 @@ async function readHwParams(serialConnected: boolean, callbacks: PerfTestRunnerC
       return { error: 'range_too_small' };
     }
 
-    const axisErr = await readOdrive('axis0.error');
-    if (parseInt(axisErr ?? '0', 16) !== 0) {
-      return { error: `axis_error:${axisErr}` };
+    const axisErrStr = await readOdrive('axis0.error');
+    const axisErr = parseOdriveDecimalError(axisErrStr);
+    if (axisErr !== 0) {
+      return { error: `axis_error:${axisErr} (0x${axisErr.toString(16)})` };
     }
 
     const mtStr = await readOpenFFBoard('axis.maxtorque');
@@ -105,20 +126,11 @@ async function readHwParams(serialConnected: boolean, callbacks: PerfTestRunnerC
   };
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-function deviceEventTarget(device: HIDDevice): EventTarget {
-  return device as unknown as EventTarget;
-}
-
 export async function runPerfTest(
   callbacks: PerfTestRunnerCallbacks,
   serialConnected: boolean,
 ): Promise<PerfTestResults | null> {
-  const device = hidFfbService.openedDevice;
-  if (!device?.opened) {
+  if (!hidFfbService.connected) {
     callbacks.onPhase('error', 'no_hid');
     return null;
   }
@@ -137,6 +149,7 @@ export async function runPerfTest(
     new Promise<{ ok: boolean; finalPos: number | null; reason: string }>((resolve) => {
       let lastPos: number | null = null;
       let done = false;
+      let unsub: () => void = () => undefined;
       const finish = (reason: string) => {
         if (done) {
           return;
@@ -144,12 +157,17 @@ export async function runPerfTest(
         done = true;
         clearTimeout(toId);
         clearInterval(abId);
-        deviceEventTarget(device).removeEventListener('inputreport', listener);
+        unsub();
         resolve({ ok: reason === 'matched', finalPos: lastPos, reason });
       };
-      const listener = (event: Event) => {
-        const report = event as unknown as { reportId: number; data: DataView };
-        if (report.reportId !== 0x01) {
+      const toId = globalThis.setTimeout(() => finish('timeout'), timeoutMs);
+      const abId = globalThis.setInterval(() => {
+        if (aborted()) {
+          finish('aborted');
+        }
+      }, 50);
+      unsub = hidFfbService.onInputReport((report) => {
+        if (report.reportId !== HID_INPUT_REPORT_ID || report.data.byteLength < 10) {
           return;
         }
         const x = report.data.getInt16(8, true);
@@ -158,14 +176,7 @@ export async function runPerfTest(
         if (checkFn(pos)) {
           finish('matched');
         }
-      };
-      const toId = window.setTimeout(() => finish('timeout'), timeoutMs);
-      const abId = window.setInterval(() => {
-        if (aborted()) {
-          finish('aborted');
-        }
-      }, 50);
-      deviceEventTarget(device).addEventListener('inputreport', listener);
+      });
     });
 
   // Phase 1: Centering
@@ -205,16 +216,14 @@ export async function runPerfTest(
     'tx',
   );
   await hid.stopEffect('sp');
-  await hid.sendOutput(0x01, [PT_BLOCK.cf, PT_TYPE.cf, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 255, 0]);
   await hid.sendOutput(0x05, hid.buildConstantForce(PT_BLOCK.cf, 0));
-  await hid.sendOutput(0x0a, [PT_BLOCK.cf, 1, 0]);
+  await hid.startEffect('cf');
 
   let breakStartPos: number | null = null;
   let breakDetected = false;
   let breakCurPos: number | null = null;
-  const breakListener = (event: Event) => {
-    const report = event as unknown as { reportId: number; data: DataView };
-    if (report.reportId !== 0x01) {
+  const unsubBreak = hidFfbService.onInputReport((report) => {
+    if (report.reportId !== HID_INPUT_REPORT_ID || report.data.byteLength < 10) {
       return;
     }
     const x = report.data.getInt16(8, true);
@@ -226,8 +235,7 @@ export async function runPerfTest(
     if (Math.abs(pos - breakStartPos) > PT_BREAKAWAY_DEG_THRESHOLD) {
       breakDetected = true;
     }
-  };
-  deviceEventTarget(device).addEventListener('inputreport', breakListener);
+  });
 
   let breakawayPct: number | null = null;
   for (let pct = PT_BREAKAWAY_STEP_PCT; pct <= PT_BREAKAWAY_MAX_PCT; pct += PT_BREAKAWAY_STEP_PCT) {
@@ -241,7 +249,7 @@ export async function runPerfTest(
       break;
     }
   }
-  deviceEventTarget(device).removeEventListener('inputreport', breakListener);
+  unsubBreak();
   await hid.stopEffect('cf');
 
   if (aborted()) {
@@ -261,14 +269,14 @@ export async function runPerfTest(
   }
 
   // Phase 3: Push to limit
+  const pushSign: 1 | -1 = 1;
   callbacks.onPhase('push');
   callbacks.onLog(
     `perftest: Phase 3/6 — Spring OFF, CF +20%, until |pos| > ${(halfRange - PT_EXTREME_TOLERANCE_DEG).toFixed(0)}°`,
     'tx',
   );
-  await hid.sendOutput(0x01, [PT_BLOCK.cf, PT_TYPE.cf, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 255, 0]);
-  await hid.sendOutput(0x05, hid.buildConstantForce(PT_BLOCK.cf, hid.pctToMag(20)));
-  await hid.sendOutput(0x0a, [PT_BLOCK.cf, 1, 0]);
+  await hid.sendOutput(0x05, hid.buildConstantForce(PT_BLOCK.cf, hid.pctToMag(20 * pushSign)));
+  await hid.startEffect('cf');
 
   let extremeCount = 0;
   const r2 = await waitForPosition((pos) => {
@@ -297,7 +305,7 @@ export async function runPerfTest(
   // Phase 4: Stabilize
   callbacks.onPhase('pause');
   callbacks.onLog(`perftest: Phase 4/6 — stabilizing ${PT_STABILIZE_MS / 1000}s at end stop (CF 5%)`, 'tx');
-  await hid.sendOutput(0x05, hid.buildConstantForce(PT_BLOCK.cf, hid.pctToMag(5)));
+  await hid.sendOutput(0x05, hid.buildConstantForce(PT_BLOCK.cf, hid.pctToMag(5 * pushSign)));
   await sleep(PT_STABILIZE_MS);
   if (aborted()) {
     await hid.stopAllHid();
@@ -305,9 +313,9 @@ export async function runPerfTest(
     return null;
   }
 
-  // Phase 5: Launch + Iq sampling
+  // Phase 5: Launch + 1 kHz HID Iq sampling (with serial fallback)
   callbacks.onPhase('launch');
-  const launchDir = -1;
+  const launchDir = chooseLaunchDirection(endStopPos, pushSign);
   const samples: PerfSample[] = [];
   let hidStartPos: number | null = null;
   let resolvedReason = 'timeout';
@@ -317,11 +325,10 @@ export async function runPerfTest(
     'tx',
   );
 
-  await hid.sendOutput(0x0a, [PT_BLOCK.cf, 3, 0]);
+  await hid.stopEffect('cf');
   await hid.stopEffect('da');
   await hid.sendOutput(0x05, hid.buildConstantForce(PT_BLOCK.cf, 0));
   await sleep(50);
-  await hid.sendOutput(0x01, [PT_BLOCK.cf, PT_TYPE.cf, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 255, 0]);
   await hid.sendOutput(0x05, hid.buildConstantForce(PT_BLOCK.cf, launchDir * 32767));
 
   let resolveAcq: (() => void) | null = null;
@@ -331,15 +338,39 @@ export async function runPerfTest(
   const t0 = performance.now();
   let firstReportLogged = false;
 
-  const onReport = (event: Event) => {
-    const report = event as unknown as { reportId: number; data: DataView };
-    if (report.reportId !== 0x01) {
+  const iqSamples: IqSample[] = [];
+  let iqFromHid = false;
+  let iqInFlight = false;
+  let iqMax = 0;
+  let iqSatMs = 0;
+  let iqLastT: number | null = null;
+
+  const recordIq = (tNow: number, iqAbs: number) => {
+    iqSamples.push({ t: tNow, iq: iqAbs });
+    if (iqAbs > iqMax) {
+      iqMax = iqAbs;
+    }
+    if (iqLastT !== null && currentLimA > 0 && iqAbs >= currentLimA * PT_IQ_SAT_FRACTION) {
+      iqSatMs += tNow - iqLastT;
+    }
+    iqLastT = tNow;
+  };
+
+  const unsubLaunch = hidFfbService.onInputReport((report) => {
+    if (report.reportId !== HID_INPUT_REPORT_ID || report.data.byteLength < 10) {
       return;
     }
-    const x = report.data.getInt16(8, true);
+    const frame = parseHidInputFrame(report.data);
+    const x = frame ? frame.positionRaw : report.data.getInt16(8, true);
     const posDeg = (x / 32767) * halfRange;
     const t = performance.now() - t0;
     samples.push({ t, pos: posDeg });
+
+    if (frame) {
+      iqFromHid = true;
+      recordIq(t, Math.abs(frame.iq));
+    }
+
     if (hidStartPos === null) {
       hidStartPos = posDeg;
     }
@@ -351,65 +382,49 @@ export async function runPerfTest(
       resolvedReason = 'reached';
       resolveAcq?.();
     }
-  };
-  deviceEventTarget(device).addEventListener('inputreport', onReport);
-
-  const iqSamples: IqSample[] = [];
-  let iqInFlight = false;
-  let iqMax = 0;
-  let iqSatMs = 0;
-  let iqLastT: number | null = null;
+  });
 
   const iqPoll = async () => {
-    if (iqInFlight || !serialConnected) {
+    if (iqInFlight || !serialConnected || iqFromHid) {
       return;
     }
     iqInFlight = true;
     try {
       const r = await readOdrive('axis0.motor.current_control.Iq_measured');
-      if (r !== null) {
+      if (r !== null && !iqFromHid) {
         const iq = Math.abs(parseFloat(r));
-        if (!Number.isFinite(iq)) {
-          return;
+        if (Number.isFinite(iq)) {
+          recordIq(performance.now() - t0, iq);
         }
-        const tNow = performance.now() - t0;
-        iqSamples.push({ t: tNow, iq });
-        if (iq > iqMax) {
-          iqMax = iq;
-        }
-        if (iqLastT !== null && currentLimA > 0 && iq >= currentLimA * PT_IQ_SAT_FRACTION) {
-          iqSatMs += tNow - iqLastT;
-        }
-        iqLastT = tNow;
       }
     } finally {
       iqInFlight = false;
     }
   };
 
-  const iqPollId = serialConnected ? window.setInterval(() => void iqPoll(), PT_IQ_POLL_MS) : null;
-  const timeoutId = window.setTimeout(() => {
+  const iqPollId = serialConnected ? globalThis.setInterval(() => void iqPoll(), PT_IQ_POLL_MS) : null;
+  const timeoutId = globalThis.setTimeout(() => {
     resolvedReason = 'timeout';
     resolveAcq?.();
   }, PT_LAUNCH_TIMEOUT_MS);
-  const abortCheckId = window.setInterval(() => {
+  const abortCheckId = globalThis.setInterval(() => {
     if (aborted()) {
       resolvedReason = 'aborted';
       resolveAcq?.();
     }
   }, 50);
 
-  await hid.sendOutput(0x0a, [PT_BLOCK.cf, 1, 0]);
+  await hid.startEffect('cf');
   await launchPromise;
   clearTimeout(timeoutId);
   clearInterval(abortCheckId);
   if (iqPollId !== null) {
     clearInterval(iqPollId);
   }
-  deviceEventTarget(device).removeEventListener('inputreport', onReport);
+  unsubLaunch();
 
   callbacks.onLog(
-    `perftest: Phase 5 ended — reason=${resolvedReason} samples=${samples.length} iq=${iqSamples.length} iqMax=${iqMax.toFixed(2)}A iqSat=${iqSatMs.toFixed(0)}ms`,
+    `perftest: Phase 5 ended — reason=${resolvedReason} samples=${samples.length} iq=${iqSamples.length} (${iqFromHid ? 'HID 1kHz' : 'serial'}) iqMax=${iqMax.toFixed(2)}A iqSat=${iqSatMs.toFixed(0)}ms`,
     'rx',
   );
 
@@ -420,6 +435,29 @@ export async function runPerfTest(
   }
 
   await hid.stopEffect('cf');
+
+  // Check if ODrive disarmed or tripped a fault during launch before attempting Phase 6
+  if (serialConnected) {
+    const [postErrStr, postStateStr] = await Promise.all([
+      readOdrive('axis0.error'),
+      readOdrive('axis0.current_state'),
+    ]);
+    const postErr = parseOdriveDecimalError(postErrStr);
+    const postState = Number.parseInt(postStateStr ?? '8', 10);
+    if (postErr !== 0 || (Number.isFinite(postState) && postState !== 8)) {
+      const [sysErr, motErr, ctrlErr] = await Promise.all([
+        readOdrive('error'),
+        readOdrive('axis0.motor.error'),
+        readOdrive('axis0.controller.error'),
+      ]);
+      const diag = `state=${postStateStr ?? '?'} axis=0x${postErr.toString(16)} sys=${sysErr ?? '0'} motor=${motErr ?? '0'} ctrl=${ctrlErr ?? '0'}`;
+      callbacks.onLog(`perftest: FFB disarmed during launch — ${diag}`, 'error');
+      await hid.stopAllHid();
+      callbacks.onPhase('error', `axis_error:${diag}`);
+      return null;
+    }
+  }
+
   await hid.sendOutput(0x03, hid.buildCondition(PT_BLOCK.da, hid.pctToCoef(25)));
   await hid.startEffect('da');
 

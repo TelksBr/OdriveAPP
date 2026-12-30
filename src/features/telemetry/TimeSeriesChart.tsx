@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useAppLocale } from '../../app/AppState';
 import { translate } from '../../i18n/messages';
 import type { Locale } from '../../i18n/messages';
+import { computeSeriesScale, findNearestSample, findWindowStartIndex } from './chartMath';
 import type { TelemetrySample, TelemetrySeries } from './types';
 
 interface TimeSeriesChartProps {
@@ -34,7 +35,7 @@ interface ChartHover {
   offsetMs: number;
 }
 
-export function TimeSeriesChart({
+export const TimeSeriesChart = memo(function TimeSeriesChart({
   title,
   samples,
   series,
@@ -53,26 +54,74 @@ export function TimeSeriesChart({
   const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number } | null>(null);
   const hoverRef = useRef<ChartHover | null>(null);
   const samplesRef = useRef(samples);
+  const localSeriesRef = useRef(localSeries);
   const drawPendingRef = useRef(false);
+  const hoverRafRef = useRef<number | null>(null);
+  const pendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const lastDrawRef = useRef(0);
 
-  useEffect(() => {
-    hoverRef.current = hover;
-  }, [hover]);
-
-  useEffect(() => {
-    samplesRef.current = samples;
-  }, [samples]);
+  hoverRef.current = hover;
+  samplesRef.current = samples;
+  localSeriesRef.current = localSeries;
 
   useEffect(() => {
     setLocalSeries(series);
   }, [series]);
 
+  const paintNow = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      return;
+    }
+    const layout = getChartLayout(canvas, compact);
+    const currentSamples = samplesRef.current;
+    const currentSeries = localSeriesRef.current;
+    const now = currentSamples.at(-1)?.t ?? performance.now();
+    const startIdx = findWindowStartIndex(currentSamples, now - windowMs);
+    const visible = currentSeries.filter((item) => item.visible);
+    const leftSeries = visible.filter((item) => item.axis === 'left');
+    const rightSeries = visible.filter((item) => item.axis === 'right');
+    const leftScale = computeSeriesScale(currentSamples, startIdx, leftSeries);
+    const rightScale = computeSeriesScale(currentSamples, startIdx, rightSeries);
+    drawChart(
+      canvas,
+      currentSamples,
+      startIdx,
+      visible,
+      now,
+      windowMs,
+      compact,
+      locale,
+      layout,
+      leftScale,
+      rightScale,
+      hoverRef.current,
+    );
+    lastDrawRef.current = performance.now();
+  }, [compact, locale, windowMs]);
+
+  // Repaint cleanly whenever the chart container resizes (sidebar/window resize)
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || typeof ResizeObserver === 'undefined') {
+      return undefined;
+    }
+    let rafId = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(paintNow);
+    });
+    observer.observe(stage);
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [paintNow]);
+
   const sampleTick = samples.length > 0 ? `${samples.length}:${samples[samples.length - 1]?.t ?? 0}` : '0';
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) {
+    if (!canvasRef.current) {
       return undefined;
     }
 
@@ -80,49 +129,34 @@ export function TimeSeriesChart({
 
     function paint() {
       drawPendingRef.current = false;
-      const layout = getChartLayout(canvas!, compact);
-      const currentSamples = samplesRef.current;
-      const now = currentSamples.at(-1)?.t ?? performance.now();
-      const windowSamples = currentSamples.filter((s) => s.t >= now - windowMs);
-      const visible = localSeries.filter((item) => item.visible);
-      const leftScale = scaleFor(windowSamples, visible.filter((item) => item.axis === 'left'));
-      const rightScale = scaleFor(windowSamples, visible.filter((item) => item.axis === 'right'));
-      drawChart(
-        canvas!,
-        windowSamples,
-        localSeries,
-        windowMs,
-        compact,
-        locale,
-        layout,
-        leftScale,
-        rightScale,
-        hoverRef.current,
-      );
-      lastDrawRef.current = performance.now();
+      paintNow();
     }
 
-    function scheduleDraw() {
-      if (drawPendingRef.current) {
-        return;
-      }
+    let timerId = 0;
+    let rafId = 0;
+    if (!drawPendingRef.current) {
       drawPendingRef.current = true;
       const elapsed = performance.now() - lastDrawRef.current;
       const delay = Math.max(0, DRAW_INTERVAL_MS - elapsed);
-      const id = window.setTimeout(() => {
-        requestAnimationFrame(paint);
+      timerId = window.setTimeout(() => {
+        rafId = requestAnimationFrame(paint);
       }, delay);
-      return id;
     }
 
-    const timerId = scheduleDraw();
     return () => {
-      if (timerId) {
-        window.clearTimeout(timerId);
-      }
+      if (timerId) window.clearTimeout(timerId);
+      if (rafId) cancelAnimationFrame(rafId);
       drawPendingRef.current = false;
     };
-  }, [compact, drawHz, localSeries, locale, sampleTick, windowMs]);
+  }, [drawHz, localSeries, paintNow, sampleTick]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current !== null) {
+        cancelAnimationFrame(hoverRafRef.current);
+      }
+    };
+  }, []);
 
   function toggle(key: keyof TelemetrySample) {
     setLocalSeries((prev) =>
@@ -132,84 +166,87 @@ export function TimeSeriesChart({
   }
 
   function handleMouseMove(event: MouseEvent<HTMLCanvasElement>) {
-    const canvas = canvasRef.current;
-    const stage = stageRef.current;
-    if (!canvas || !stage || samples.length < 2) {
-      setHover(null);
-      setTooltipPos(null);
+    pendingPointerRef.current = { clientX: event.clientX, clientY: event.clientY };
+    if (hoverRafRef.current !== null) {
       return;
     }
-
-    const rect = canvas.getBoundingClientRect();
-    const x = event.clientX - rect.left;
-    const layout = getChartLayout(canvas, compact);
-    if (x < layout.padL || x > layout.padL + layout.plotW) {
-      setHover(null);
-      setTooltipPos(null);
-      return;
-    }
-
-    const now = samples.at(-1)?.t ?? performance.now();
-    const windowSamples = samples.filter((s) => s.t >= now - windowMs);
-    const sample = sampleAtX(windowSamples, x, now, windowMs, layout);
-    if (!sample) {
-      setHover(null);
-      setTooltipPos(null);
-      return;
-    }
-
-    setHover({ sample, x, offsetMs: now - sample.t });
-
-    const stageRect = stage.getBoundingClientRect();
-    const tooltipW = 168;
-    const tooltipH = 96;
-    let left = event.clientX - stageRect.left + 14;
-    let top = event.clientY - stageRect.top - 12;
-    if (left + tooltipW > stageRect.width - 4) {
-      left = event.clientX - stageRect.left - tooltipW - 14;
-    }
-    if (top + tooltipH > stageRect.height - 4) {
-      top = stageRect.height - tooltipH - 4;
-    }
-    if (top < 4) {
-      top = 4;
-    }
-    setTooltipPos({ left, top });
-    requestAnimationFrame(() => {
+    hoverRafRef.current = requestAnimationFrame(() => {
+      hoverRafRef.current = null;
+      const pointer = pendingPointerRef.current;
       const canvas = canvasRef.current;
-      if (!canvas) return;
-      const layout = getChartLayout(canvas, compact);
+      const stage = stageRef.current;
       const currentSamples = samplesRef.current;
+      if (!pointer || !canvas || !stage || currentSamples.length < 2) {
+        hoverRef.current = null;
+        setHover(null);
+        setTooltipPos(null);
+        return;
+      }
+
+      const rect = canvas.getBoundingClientRect();
+      const x = pointer.clientX - rect.left;
+      const layout = getChartLayout(canvas, compact);
+      if (x < layout.padL || x > layout.padL + layout.plotW) {
+        hoverRef.current = null;
+        setHover(null);
+        setTooltipPos(null);
+        paintNow();
+        return;
+      }
+
       const now = currentSamples.at(-1)?.t ?? performance.now();
-      const windowSamples = currentSamples.filter((s) => s.t >= now - windowMs);
-      const visible = localSeries.filter((item) => item.visible);
-      const leftScale = scaleFor(windowSamples, visible.filter((item) => item.axis === 'left'));
-      const rightScale = scaleFor(windowSamples, visible.filter((item) => item.axis === 'right'));
-      drawChart(
-        canvas,
-        windowSamples,
-        localSeries,
-        windowMs,
-        compact,
-        locale,
-        layout,
-        leftScale,
-        rightScale,
-        { sample, x, offsetMs: now - sample.t },
-      );
+      const startIdx = findWindowStartIndex(currentSamples, now - windowMs);
+      const fraction = (x - layout.padL) / layout.plotW;
+      const targetT = now - windowMs * (1 - fraction);
+      const sample = findNearestSample(currentSamples, startIdx, targetT);
+      if (!sample) {
+        hoverRef.current = null;
+        setHover(null);
+        setTooltipPos(null);
+        paintNow();
+        return;
+      }
+
+      const nextHover: ChartHover = { sample, x, offsetMs: now - sample.t };
+      hoverRef.current = nextHover;
+      setHover(nextHover);
+
+      const stageRect = stage.getBoundingClientRect();
+      const tooltipW = 168;
+      const tooltipH = 96;
+      let left = pointer.clientX - stageRect.left + 14;
+      let top = pointer.clientY - stageRect.top - 12;
+      if (left + tooltipW > stageRect.width - 4) {
+        left = pointer.clientX - stageRect.left - tooltipW - 14;
+      }
+      if (top + tooltipH > stageRect.height - 4) {
+        top = stageRect.height - tooltipH - 4;
+      }
+      if (top < 4) {
+        top = 4;
+      }
+      setTooltipPos({ left, top });
+      paintNow();
     });
   }
 
   function handleMouseLeave() {
+    pendingPointerRef.current = null;
+    if (hoverRafRef.current !== null) {
+      cancelAnimationFrame(hoverRafRef.current);
+      hoverRafRef.current = null;
+    }
+    hoverRef.current = null;
     setHover(null);
     setTooltipPos(null);
+    paintNow();
   }
 
   const windowLabel = windowMs >= 60_000
     ? `${windowMs / 60_000} min`
     : `${windowMs / 1000} s`;
 
-  const visibleSeries = localSeries.filter((item) => item.visible);
+  const visibleSeries = useMemo(() => localSeries.filter((item) => item.visible), [localSeries]);
 
   return (
     <section className={compact ? 'chart-card compact' : 'chart-card'}>
@@ -296,7 +333,7 @@ export function TimeSeriesChart({
       </div>
     </section>
   );
-}
+});
 
 function getChartLayout(canvas: HTMLCanvasElement, compact: boolean): ChartLayout {
   const width = canvas.clientWidth || 800;
@@ -319,8 +356,10 @@ function getChartLayout(canvas: HTMLCanvasElement, compact: boolean): ChartLayou
 
 function drawChart(
   canvas: HTMLCanvasElement,
-  samples: TelemetrySample[],
-  series: TelemetrySeries[],
+  samples: readonly TelemetrySample[],
+  startIdx: number,
+  visible: readonly TelemetrySeries[],
+  now: number,
   windowMs: number,
   compact: boolean,
   locale: import('../../i18n/messages').Locale,
@@ -331,9 +370,11 @@ function drawChart(
 ) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const { width, height, padL, padT, plotW, plotH } = layout;
-  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
+  const targetW = Math.round(width * dpr);
+  const targetH = Math.round(height * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
   }
 
   const ctx = canvas.getContext('2d');
@@ -343,12 +384,10 @@ function drawChart(
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
-  const visible = series.filter((item) => item.visible);
   if (plotW <= 0 || plotH <= 0) {
     return;
   }
 
-  const now = samples.at(-1)?.t ?? performance.now();
   const leftUnit = axisUnit(visible, 'left');
   const rightUnit = axisUnit(visible, 'right');
 
@@ -370,16 +409,18 @@ function drawChart(
     }
   }
 
-  for (const item of visible) {
+  const inWindowCount = samples.length - startIdx;
+  for (let s = 0; s < visible.length; s += 1) {
+    const item = visible[s];
     const scale = item.axis === 'left' ? leftScale : rightScale;
-    drawSeries(ctx, samples, item, scale, now, windowMs, padL, padT, plotW, plotH);
+    drawSeries(ctx, samples, startIdx, item, scale, now, windowMs, padL, padT, plotW, plotH);
   }
 
   if (hover) {
     drawHover(ctx, hover, visible, leftScale, rightScale, padT, plotH);
   }
 
-  if (samples.length < 2) {
+  if (inWindowCount < 2) {
     ctx.fillStyle = 'rgba(255,255,255,0.18)';
     ctx.font = compact ? '11px ui-sans-serif, sans-serif' : '13px ui-sans-serif, sans-serif';
     ctx.textAlign = 'center';
@@ -388,8 +429,13 @@ function drawChart(
   }
 }
 
-function axisUnit(series: TelemetrySeries[], axis: 'left' | 'right'): string | null {
-  const units = [...new Set(series.filter((item) => item.axis === axis).map((item) => item.unit))];
+function axisUnit(series: readonly TelemetrySeries[], axis: 'left' | 'right'): string | null {
+  const units: string[] = [];
+  for (let i = 0; i < series.length; i += 1) {
+    if (series[i].axis === axis && !units.includes(series[i].unit)) {
+      units.push(series[i].unit);
+    }
+  }
   if (units.length === 0) {
     return null;
   }
@@ -457,7 +503,8 @@ function drawGrid(
 
 function drawSeries(
   ctx: CanvasRenderingContext2D,
-  samples: TelemetrySample[],
+  samples: readonly TelemetrySample[],
+  startIdx: number,
   item: TelemetrySeries,
   scale: { min: number; max: number },
   now: number,
@@ -467,33 +514,42 @@ function drawSeries(
   plotW: number,
   plotH: number,
 ) {
-  const points = samples
-    .map((s) => ({ t: s.t, value: s[item.key] }))
-    .filter((p): p is { t: number; value: number } => typeof p.value === 'number' && Number.isFinite(p.value));
-  if (points.length < 2) {
-    return;
-  }
+  const n = samples.length;
+  const key = item.key;
+  const scaleSpan = scale.max - scale.min;
+  if (scaleSpan === 0) return;
 
+  let drawn = 0;
   ctx.strokeStyle = item.color;
   ctx.lineWidth = 1.7;
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  points.forEach((p, i) => {
-    const x = padL + plotW - ((now - p.t) / windowMs) * plotW;
-    const y = padT + plotH - ((p.value - scale.min) / (scale.max - scale.min)) * plotH;
-    if (i === 0) {
+
+  for (let i = startIdx; i < n; i += 1) {
+    const s = samples[i];
+    const value = s[key];
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      continue;
+    }
+    const x = padL + plotW - ((now - s.t) / windowMs) * plotW;
+    const y = padT + plotH - ((value - scale.min) / scaleSpan) * plotH;
+    if (drawn === 0) {
       ctx.moveTo(x, y);
     } else {
       ctx.lineTo(x, y);
     }
-  });
-  ctx.stroke();
+    drawn += 1;
+  }
+
+  if (drawn >= 2) {
+    ctx.stroke();
+  }
 }
 
 function drawHover(
   ctx: CanvasRenderingContext2D,
   hover: ChartHover,
-  visible: TelemetrySeries[],
+  visible: readonly TelemetrySeries[],
   leftScale: { min: number; max: number },
   rightScale: { min: number; max: number },
   padT: number,
@@ -510,7 +566,8 @@ function drawHover(
   ctx.stroke();
   ctx.restore();
 
-  for (const item of visible) {
+  for (let i = 0; i < visible.length; i += 1) {
+    const item = visible[i];
     const value = hover.sample[item.key];
     if (typeof value !== 'number' || !Number.isFinite(value)) {
       continue;
@@ -525,60 +582,6 @@ function drawHover(
     ctx.lineWidth = 1;
     ctx.stroke();
   }
-}
-
-function sampleAtX(
-  samples: TelemetrySample[],
-  x: number,
-  now: number,
-  windowMs: number,
-  layout: ChartLayout,
-): TelemetrySample | null {
-  if (samples.length === 0) {
-    return null;
-  }
-  const fraction = (x - layout.padL) / layout.plotW;
-  const targetT = now - windowMs * (1 - fraction);
-  let best = samples[0];
-  let bestDist = Math.abs(best.t - targetT);
-  for (const sample of samples) {
-    const dist = Math.abs(sample.t - targetT);
-    if (dist < bestDist) {
-      best = sample;
-      bestDist = dist;
-    }
-  }
-  return best;
-}
-
-function scaleFor(samples: TelemetrySample[], series: TelemetrySeries[]) {
-  const values = series.flatMap((item) =>
-    samples
-      .map((s) => s[item.key])
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
-  );
-  if (values.length === 0) {
-    return { min: -1, max: 1 };
-  }
-  let min = values[0];
-  let max = values[0];
-  for (let i = 1; i < values.length; i += 1) {
-    if (values[i] < min) min = values[i];
-    if (values[i] > max) max = values[i];
-  }
-  const crossesZero = min < 0 && max > 0;
-  if (crossesZero) {
-    const abs = Math.max(Math.abs(min), Math.abs(max), 0.5) * 1.1;
-    return { min: -abs, max: abs };
-  }
-  const pad = Math.max((max - min) * 0.12, 0.5);
-  min -= pad;
-  max += pad;
-  if (min === max) {
-    min -= 1;
-    max += 1;
-  }
-  return { min, max };
 }
 
 function formatAxisUnit(unit: string): string {

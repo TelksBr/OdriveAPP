@@ -10,6 +10,7 @@ import {
 import { formatSerialRxLine } from '../serial/serialLogFormat';
 import { serialService } from '../serial/SerialService';
 import { toastKey } from '../../shared/toastActions';
+import { useConfirm } from '../../shared/ConfirmDialog';
 import { rebootAndDisconnect, rebootToDfuAndDisconnect } from './boardLifecycle';
 import { clearOdriveRamPending } from './persistPending';
 
@@ -30,6 +31,7 @@ export function QuickActions({
   variant = 'grid',
 }: QuickActionsProps) {
   const { state, dispatch } = useAppState();
+  const confirm = useConfirm();
   const actions = ids
     ? ids
         .map((id) => boardCommands.find((cmd) => cmd.id === id))
@@ -42,7 +44,13 @@ export function QuickActions({
       return;
     }
     const localized = localizeCommand(state.locale, action);
-    if (action.danger && !window.confirm(translate(state.locale, 'maintainConfirmCommand', { label: localized.label }))) {
+    if (
+      action.danger &&
+      !(await confirm({
+        message: translate(state.locale, 'maintainConfirmCommand', { label: localized.label }),
+        danger: true,
+      }))
+    ) {
       return;
     }
 

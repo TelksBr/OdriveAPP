@@ -7,6 +7,7 @@ import type { Locale } from '../../i18n/messages';
 import { axisStateLabel, localizeOptionLabel } from '../../i18n/fieldMeta';
 import { getFieldHelp } from './fieldHelp';
 import { getFieldEditState } from './fieldEditState';
+import { formatFieldValidationError, validateFieldInput } from './fieldValidation';
 
 /** Normalizes any board reply to a JS boolean. Handles 'true'/'1'/truthy strings. */
 function parseBool(raw: string): boolean {
@@ -71,8 +72,12 @@ function EditableRow({ field }: { field: ConfigField }) {
   const inert = editState === 'inert';
   const partial = editState === 'partial';
   const disabled = !state.connected || state.busy || inert;
+  const validationError = validateFieldInput(field, value);
 
   async function handleWrite() {
+    if (validationError) {
+      return;
+    }
     dispatch({ type: 'set-busy', busy: true });
     try {
       const result = await applyConfigField(field, value);
@@ -149,6 +154,7 @@ function EditableRow({ field }: { field: ConfigField }) {
       <div className="field-control">
         {field.type === 'bool' ? (
           <BoolToggle
+            id={`field-${field.path}`}
             value={value ? parseBool(value) : false}
             disabled={disabled}
             onChange={(next) =>
@@ -178,13 +184,19 @@ function EditableRow({ field }: { field: ConfigField }) {
             step={field.step}
             value={value}
             disabled={disabled}
+            aria-invalid={validationError ? true : undefined}
             onChange={(e) => dispatch({ type: 'set-field', path: field.path, value: e.target.value })}
           />
         )}
+        {validationError ? (
+          <span className="field-validation-error" role="alert">
+            {formatFieldValidationError(validationError)}
+          </span>
+        ) : null}
         <div className="field-actions">
           <button
             type="button"
-            disabled={disabled || !dirty}
+            disabled={disabled || !dirty || Boolean(validationError)}
             title={
               field.protocol === 'openffboard'
                 ? translate(state.locale, 'applyFieldHintFfb')
@@ -221,10 +233,12 @@ function formatReadonlyValue(field: ConfigField, raw: string, locale: Locale): s
 
 /* ── Toggle switch for boolean fields ─────────────────────────────────────── */
 function BoolToggle({
+  id,
   value,
   disabled,
   onChange,
 }: {
+  id: string;
   value: boolean;
   disabled: boolean;
   onChange: (next: boolean) => void;
@@ -232,6 +246,7 @@ function BoolToggle({
   const { state } = useAppState();
   return (
     <button
+      id={id}
       type="button"
       role="switch"
       aria-checked={value}

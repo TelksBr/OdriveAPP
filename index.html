@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <link rel="apple-touch-icon" href="./pwa/icon-any.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./pwa/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="192x192" href="./pwa/icon-192.png" />
     <link rel="mask-icon" href="./favicon.svg" color="#5b72f7" />
     <meta name="application-name" content="WheelForge" />
     <meta name="apple-mobile-web-app-title" content="WheelForge" />
@@ -45,27 +46,62 @@
         }
       }
 
-      window.addEventListener('error', function (e) {
-        var el = document.getElementById('startup-error-overlay');
-        if (!el) {
-          el = document.createElement('div');
+      // Boot-only crash fallback (removed automatically once React mounts).
+      (function () {
+        var mounted = false;
+        function showBootError(title, detail) {
+          if (mounted) return;
+          var existing = document.getElementById('startup-error-overlay');
+          if (existing) existing.remove();
+          var el = document.createElement('div');
           el.id = 'startup-error-overlay';
-          el.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:#180b0b;color:#fca5a5;padding:24px;font-family:monospace;font-size:14px;z-index:9999999;overflow:auto;white-space:pre-wrap;line-height:1.5;';
+          el.setAttribute('role', 'alert');
+          el.style.cssText = 'position:fixed;inset:0;background:#140c10;color:#fca5a5;padding:24px;font-family:ui-monospace,monospace;font-size:13px;z-index:9999999;overflow:auto;line-height:1.5;';
+          var h2 = document.createElement('h2');
+          h2.style.cssText = 'color:#ef4444;margin:0 0 10px;font-size:18px;';
+          h2.textContent = title;
+          var pre = document.createElement('pre');
+          pre.style.cssText = 'background:rgba(0,0,0,0.45);padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-word;margin:0 0 16px;';
+          pre.textContent = detail;
+          var actions = document.createElement('div');
+          actions.style.cssText = 'display:flex;gap:10px;';
+          var reloadBtn = document.createElement('button');
+          reloadBtn.type = 'button';
+          reloadBtn.textContent = 'Recarregar';
+          reloadBtn.style.cssText = 'padding:8px 14px;background:#5b72f7;color:#fff;border:0;border-radius:6px;cursor:pointer;';
+          reloadBtn.onclick = function () { window.location.reload(); };
+          var closeBtn = document.createElement('button');
+          closeBtn.type = 'button';
+          closeBtn.textContent = 'Fechar';
+          closeBtn.style.cssText = 'padding:8px 14px;background:#222228;color:#ededf0;border:1px solid rgba(255,255,255,0.2);border-radius:6px;cursor:pointer;';
+          closeBtn.onclick = function () { el.remove(); };
+          actions.appendChild(reloadBtn);
+          actions.appendChild(closeBtn);
+          el.appendChild(h2);
+          el.appendChild(pre);
+          el.appendChild(actions);
           document.body.appendChild(el);
         }
-        el.innerHTML = '<h2 style="color:#ef4444;margin-top:0;">Erro JavaScript de Inicialização</h2><p><strong>' + (e.message || 'Erro desconhecido') + '</strong></p><pre style="background:rgba(0,0,0,0.5);padding:12px;border-radius:6px;">' + (e.error && e.error.stack ? e.error.stack : (e.filename + ':' + e.lineno + ':' + e.colno)) + '</pre>';
-      });
-      window.addEventListener('unhandledrejection', function (e) {
-        var reason = e.reason;
-        var el = document.getElementById('startup-error-overlay');
-        if (!el) {
-          el = document.createElement('div');
-          el.id = 'startup-error-overlay';
-          el.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:#180b0b;color:#fdba74;padding:24px;font-family:monospace;font-size:14px;z-index:9999999;overflow:auto;white-space:pre-wrap;line-height:1.5;';
-          document.body.appendChild(el);
+        function onBootError(e) {
+          var detail = (e.message || 'Erro desconhecido') + '\n\n' +
+            (e.error && e.error.stack ? e.error.stack : (e.filename + ':' + e.lineno + ':' + e.colno));
+          showBootError('Erro de Inicialização', detail);
         }
-        el.innerHTML = '<h2 style="color:#f97316;margin-top:0;">Rejeição de Promessa Não Tratada</h2><p><strong>' + (reason && (reason.message || String(reason))) + '</strong></p><pre style="background:rgba(0,0,0,0.5);padding:12px;border-radius:6px;">' + (reason && reason.stack ? reason.stack : String(reason)) + '</pre>';
-      });
+        function onBootRejection(e) {
+          var reason = e.reason;
+          var detail = reason && reason.stack ? reason.stack : String(reason || 'Promise rejeitada');
+          showBootError('Falha de Inicialização', detail);
+        }
+        window.addEventListener('error', onBootError);
+        window.addEventListener('unhandledrejection', onBootRejection);
+        window.__wfBootComplete = function () {
+          mounted = true;
+          window.removeEventListener('error', onBootError);
+          window.removeEventListener('unhandledrejection', onBootRejection);
+          var existing = document.getElementById('startup-error-overlay');
+          if (existing) existing.remove();
+        };
+      })();
     </script>
   </head>
   <body>

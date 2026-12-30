@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { AppStateProvider, useAppState } from './app/AppState';
 import { tabs } from './app/tabs';
 import { translate } from './i18n/messages';
@@ -8,20 +8,45 @@ import { readField } from './features/board/BoardProtocol';
 import { useBoardSave } from './features/board/useBoardSave';
 import { initialFieldsForTab, refreshFieldsForTab } from './app/refreshPolicy';
 import { DashboardPage } from './features/dashboard/DashboardPage';
-import { CalibrationPage } from './features/calibration/CalibrationPage';
-import { ConfigPage } from './features/config/ConfigPage';
-import { ConsolePage } from './features/console/ConsolePage';
-import { QuickStartPage } from './features/setup/QuickStartPage';
-import { TuneWorkspace } from './features/workspaces/TuneWorkspace';
-import { MaintainWorkspace } from './features/workspaces/MaintainWorkspace';
 import { ObserveTelemetryProvider, useObserveTelemetry } from './features/observe/ObserveTelemetryContext';
-import { ObserveWorkspace } from './features/workspaces/ObserveWorkspace';
-import { InputsWorkspace } from './features/workspaces/InputsWorkspace';
-import { CommandCenterPage } from './features/commands/CommandCenterPage';
 import { PwaStatus } from './features/pwa/PwaStatus';
-import { FfbTestPage } from './features/hid/FfbTestPage';
-import { PerformanceTestPage } from './features/perfTest/PerformanceTestPage';
-import { AboutPage } from './features/about/AboutPage';
+
+const QuickStartPage = lazy(() =>
+  import('./features/setup/QuickStartPage').then((m) => ({ default: m.QuickStartPage })),
+);
+const CalibrationPage = lazy(() =>
+  import('./features/calibration/CalibrationPage').then((m) => ({ default: m.CalibrationPage })),
+);
+const ConfigPage = lazy(() =>
+  import('./features/config/ConfigPage').then((m) => ({ default: m.ConfigPage })),
+);
+const TuneWorkspace = lazy(() =>
+  import('./features/workspaces/TuneWorkspace').then((m) => ({ default: m.TuneWorkspace })),
+);
+const FfbTestPage = lazy(() =>
+  import('./features/hid/FfbTestPage').then((m) => ({ default: m.FfbTestPage })),
+);
+const PerformanceTestPage = lazy(() =>
+  import('./features/perfTest/PerformanceTestPage').then((m) => ({ default: m.PerformanceTestPage })),
+);
+const InputsWorkspace = lazy(() =>
+  import('./features/workspaces/InputsWorkspace').then((m) => ({ default: m.InputsWorkspace })),
+);
+const ObserveWorkspace = lazy(() =>
+  import('./features/workspaces/ObserveWorkspace').then((m) => ({ default: m.ObserveWorkspace })),
+);
+const MaintainWorkspace = lazy(() =>
+  import('./features/workspaces/MaintainWorkspace').then((m) => ({ default: m.MaintainWorkspace })),
+);
+const CommandCenterPage = lazy(() =>
+  import('./features/commands/CommandCenterPage').then((m) => ({ default: m.CommandCenterPage })),
+);
+const ConsolePage = lazy(() =>
+  import('./features/console/ConsolePage').then((m) => ({ default: m.ConsolePage })),
+);
+const AboutPage = lazy(() =>
+  import('./features/about/AboutPage').then((m) => ({ default: m.AboutPage })),
+);
 import { Pill } from './shared/ui';
 import { AppIcon } from './shared/ui/AppIcon';
 import { LiveAppLogo } from './shared/ui/LiveAppLogo';
@@ -30,6 +55,7 @@ import { useWheelPositionPoll } from './features/wheel/useWheelPositionPoll';
 import { SidebarSearch } from './features/navigation/SidebarSearch';
 import { FieldFocusEffect } from './features/navigation/FieldFocusEffect';
 import { ToastHost } from './shared/ToastHost';
+import { ConfirmDialogProvider } from './shared/ConfirmDialog';
 import {
   isDesktopApp,
   nativeDetectRunningSim,
@@ -45,6 +71,7 @@ function AppShell() {
   const { state, dispatch } = useAppState();
   const { pollingActive } = useObserveTelemetry();
   const [navQuery, setNavQuery] = useState('');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [detectedGame, setDetectedGame] = useState<SimGameInfo | null>(null);
   const [portPickerOpen, setPortPickerOpen] = useState(false);
   const [activePortName, setActivePortName] = useState<string | null>(
@@ -52,6 +79,17 @@ function AppShell() {
   );
   const { toggleConnection, connectWithPort, phase } = useSerialSession();
   const { saveAll, saveButtonLabel, saveBadge } = useBoardSave();
+
+  useEffect(() => {
+    if (!drawerOpen) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawerOpen]);
 
   function handleConnectClick() {
     if (phase === 'live') {
@@ -219,7 +257,14 @@ function AppShell() {
     <div className="app-shell">
       <FieldFocusEffect />
       <ToastHost />
-      <aside className="sidebar">
+      {drawerOpen && (
+        <div
+          className="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setDrawerOpen(false)}
+        />
+      )}
+      <aside className={`sidebar${drawerOpen ? ' is-open' : ''}`}>
         <div className="brand">
           <div className="brand-lockup">
             <LiveAppLogo size={32} connected={state.connected} positionDegRef={wheelPositionDegRef} />
@@ -227,13 +272,35 @@ function AppShell() {
               <strong>{translate(state.locale, 'appTitle')}</strong>
               <span>{translate(state.locale, 'appSubtitle')}</span>
             </div>
+            <button
+              type="button"
+              className="sidebar-close-btn ghost-button"
+              onClick={() => setDrawerOpen(false)}
+              aria-label="Close navigation"
+            >
+              ×
+            </button>
           </div>
         </div>
-        <SidebarSearch query={navQuery} onQueryChange={setNavQuery} />
+        <SidebarSearch
+          query={navQuery}
+          onQueryChange={setNavQuery}
+          onNavigate={() => setDrawerOpen(false)}
+          onRequestOpen={() => setDrawerOpen(true)}
+        />
       </aside>
       <main className="main-panel">
         <header className="topbar">
           <div className="topbar-context">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              onClick={() => setDrawerOpen((prev) => !prev)}
+              aria-expanded={drawerOpen}
+              aria-label="Toggle navigation"
+            >
+              ☰
+            </button>
             <div>
               <span className="eyebrow">{translate(state.locale, activeGroupKey)}</span>
               <h1>{activeTab ? translate(state.locale, activeTab.labelKey) : translate(state.locale, 'appTitle')}</h1>
@@ -345,7 +412,17 @@ function AppShell() {
             </button>
           </div>
         </header>
-        <section className="content">{renderActiveTab()}</section>
+        <section className="content">
+          <Suspense
+            fallback={
+              <div className="tab-loading-fallback" role="status" aria-busy="true">
+                <div className="wheel-viewer-spinner" />
+              </div>
+            }
+          >
+            {renderActiveTab()}
+          </Suspense>
+        </section>
       </main>
 
       <PortPickerModal
@@ -362,9 +439,11 @@ function AppShell() {
 export default function App() {
   return (
     <AppStateProvider>
-      <ObserveTelemetryProvider>
-        <AppShell />
-      </ObserveTelemetryProvider>
+      <ConfirmDialogProvider>
+        <ObserveTelemetryProvider>
+          <AppShell />
+        </ObserveTelemetryProvider>
+      </ConfirmDialogProvider>
     </AppStateProvider>
   );
 }

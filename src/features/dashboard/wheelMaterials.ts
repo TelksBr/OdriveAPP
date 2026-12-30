@@ -5,8 +5,8 @@ const configuredRoots = new WeakSet<THREE.Object3D>();
 const wheelTextureLoader = new THREE.TextureLoader();
 
 const TEXTURE_BASES = [
-  '/models/wheel/textures/',
-  '/models/textures/',
+  `${import.meta.env.BASE_URL}models/wheel/textures/`,
+  `${import.meta.env.BASE_URL}models/textures/`,
 ];
 
 interface MaterialPreset {
@@ -48,7 +48,7 @@ function presetFor(name: string): MaterialPreset {
 
 function textureCandidates(materialName: string, kind: MapKind): string[] {
   const stem = `OMPDIREKSYON_${materialName}_${kind}`;
-  const names = [`${stem}.png`, `${stem}.jpg`, `${stem}.jpeg`];
+  const names = [`${stem}.webp`, `${stem}.jpg`, `${stem}.jpeg`, `${stem}.png`];
   return TEXTURE_BASES.flatMap((base) => names.map((name) => `${base}${name}`));
 }
 
@@ -146,6 +146,7 @@ function applyPbrMaps(
   mat: THREE.MeshStandardMaterial,
   loader: THREE.TextureLoader,
   quality: MaterialQualityOptions,
+  onTextureLoaded?: () => void,
 ): void {
   const name = mat.name;
   if (!name) {
@@ -157,21 +158,25 @@ function applyPbrMaps(
     replaceTexture(mat, 'map', tex);
     mat.color.set(0xffffff);
     mat.needsUpdate = true;
+    onTextureLoaded?.();
   });
   loadFirstAvailable(loader, textureCandidates(name, 'Normal'), quality.maxAnisotropy, (tex) => {
     replaceTexture(mat, 'normalMap', tex);
     applyNormalScale(mat, quality.normalScale);
     mat.needsUpdate = true;
+    onTextureLoaded?.();
   });
   loadFirstAvailable(loader, textureCandidates(name, 'Roughness'), quality.maxAnisotropy, (tex) => {
     replaceTexture(mat, 'roughnessMap', tex);
     mat.roughness = preset.roughness;
     mat.needsUpdate = true;
+    onTextureLoaded?.();
   });
   loadFirstAvailable(loader, textureCandidates(name, 'Metallic'), quality.maxAnisotropy, (tex) => {
     replaceTexture(mat, 'metalnessMap', tex);
     mat.metalness = preset.metalness;
     mat.needsUpdate = true;
+    onTextureLoaded?.();
   });
 }
 
@@ -191,10 +196,11 @@ function upgradeMaterial(
   mat: THREE.Material,
   loader: THREE.TextureLoader,
   quality: MaterialQualityOptions,
+  onTextureLoaded?: () => void,
 ): THREE.MeshStandardMaterial {
   if (mat instanceof THREE.MeshPhongMaterial) {
     const upgraded = phongToStandard(mat, quality);
-    applyPbrMaps(upgraded, loader, quality);
+    applyPbrMaps(upgraded, loader, quality, onTextureLoaded);
     mat.dispose();
     return upgraded;
   }
@@ -210,7 +216,7 @@ function upgradeMaterial(
     mat.metalness = preset.metalness;
     mat.roughness = preset.roughness;
     mat.envMapIntensity = preset.envMapIntensity;
-    applyPbrMaps(mat, loader, quality);
+    applyPbrMaps(mat, loader, quality, onTextureLoaded);
     return mat;
   }
 
@@ -233,6 +239,7 @@ export function configureWheelMaterials(
   root: THREE.Object3D,
   settings?: WheelRenderSettings,
   maxAnisotropyCap = 8,
+  onTextureLoaded?: () => void,
 ): void {
   const quality = settings
     ? materialQualityFromSettings(settings, maxAnisotropyCap)
@@ -242,6 +249,7 @@ export function configureWheelMaterials(
     if (settings) {
       applyWheelRenderQuality(root, settings, maxAnisotropyCap);
     }
+    onTextureLoaded?.();
     return;
   }
   configuredRoots.add(root);
@@ -252,7 +260,9 @@ export function configureWheelMaterials(
     }
 
     const materials = Array.isArray(child.material) ? child.material : [child.material];
-    const upgraded = materials.map((mat) => upgradeMaterial(mat, wheelTextureLoader, quality));
+    const upgraded = materials.map((mat) =>
+      upgradeMaterial(mat, wheelTextureLoader, quality, onTextureLoaded),
+    );
     child.material = Array.isArray(child.material) ? upgraded : upgraded[0];
   });
 }

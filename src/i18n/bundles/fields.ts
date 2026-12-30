@@ -25,7 +25,7 @@ export const fieldsPt: Record<string, string> = {
   'field.config.dc_max_positive_current.label': 'Corrente máx. da PSU',
   'field.config.dc_max_positive_current.desc': 'Corrente máxima que o ODrive puxa da fonte. Defina ≤ corrente nominal da PSU.',
   'field.config.dc_max_negative_current.label': 'Corrente máx. de regeneração',
-  'field.config.dc_max_negative_current.desc': 'Corrente máxima de regeneração devolvida à fonte (mantenha negativa). Use −0,1 para PSUs sem regeneração.',
+  'field.config.dc_max_negative_current.desc': 'Corrente máxima de regeneração devolvida à fonte (negativa). Com resistor de freio, use −5 a −10 A para absorver picos transitórios; use −0,1 só em fontes sem margem.',
 
   // ── Axis 0 ───────────────────────────────────────────────────────────────
   'field.axis0.current_state.label': 'Estado atual',
@@ -394,6 +394,10 @@ export const fieldsPt: Record<string, string> = {
   'field.axis0.controller.config.vel_integrator_gain.desc': 'Ganho integrador de velocidade. Ignorado em modo TORQUE.',
   'field.axis0.controller.config.inertia.label': 'Inércia',
   'field.axis0.controller.config.inertia.desc': 'Feed-forward de inércia da carga (kg·m²). Ignorado em modo TORQUE.',
+  'field.axis0.controller.config.spinout_electrical_power_threshold.label': 'Limiar de potência elétrica (spinout)',
+  'field.axis0.controller.config.spinout_electrical_power_threshold.desc': 'Potência elétrica (W) para detectar spinout. Aumente (ex.: 50–100 W) se golpes fortes de FFB dispararem SPINOUT_DETECTED.',
+  'field.axis0.controller.config.spinout_mechanical_power_threshold.label': 'Limiar de potência mecânica (spinout)',
+  'field.axis0.controller.config.spinout_mechanical_power_threshold.desc': 'Potência mecânica (W, negativa) para detectar spinout. Reduza (ex.: −50 a −100 W) para evitar desarmes em reversões rápidas.',
   'field.axis0.controller.config.anticogging.anticogging_enabled.label': 'Anticogging ativo',
   'field.axis0.controller.config.anticogging.anticogging_enabled.desc': 'Aplica mapa anticogging quando pre_calibrated é true.',
   'field.axis0.controller.config.anticogging.anticogging_enabled.opt.true': 'Sim',

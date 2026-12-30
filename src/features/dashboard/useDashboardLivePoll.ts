@@ -14,6 +14,7 @@ import { GPIO_CHANNELS } from '../../domain/gpioPinout';
 import { parseTorqueReply } from '../inputs/parseTorque';
 import { serialService } from '../serial/SerialService';
 import { publishWheelPosition } from '../wheel/sharedWheelPosition';
+import { usePageVisible } from '../../shared/usePageVisible';
 import {
   buildGpioQueue,
   emptyDashboardMetrics,
@@ -24,7 +25,36 @@ import {
 } from './dashboardPollCore';
 
 const CONFIG_POLL_MS = 2000;
+const MIN_SLOT_PACE_MS = 24;
 const GPIO_LIST = GPIO_CHANNELS;
+
+function sameGpioInputs(prev: GpioInputState[], next: GpioInputState[]): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.gpio !== b.gpio ||
+      a.mode !== b.mode ||
+      a.idx !== b.idx ||
+      a.raw !== b.raw ||
+      a.min !== b.min ||
+      a.max !== b.max
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameMetrics(prev: DashboardMetricsRaw, patch: Partial<DashboardMetricsRaw>): boolean {
+  for (const key of Object.keys(patch) as (keyof DashboardMetricsRaw)[]) {
+    if (prev[key] !== patch[key]) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /** One serial command per tick — position-heavy, analog GPIO prioritized. */
 const SLOT_ORDER = ['pos', 'gpio', 'pos', 'torque', 'pos', 'gpio', 'metric'] as const;
@@ -86,6 +116,7 @@ export function useDashboardLivePoll(
   fieldValues: Record<string, string>,
   paused = false,
 ): DashboardLivePollState {
+  const pageVisible = usePageVisible();
   const [torqueNm, setTorqueNm] = useState<number | null>(null);
   const [gpioInputs, setGpioInputs] = useState<GpioInputState[]>([]);
   const [maxTorqueNm, setMaxTorqueNm] = useState<number | null>(null);
@@ -96,13 +127,17 @@ export function useDashboardLivePoll(
   const configRef = useRef<GpioConfigCache | null>(null);
   const gpioRawRef = useRef<Record<number, number | null>>(emptyGpioRaw());
   const generationRef = useRef(0);
-  const rafRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
   const slotRef = useRef(0);
   const gpioQueueRef = useRef<number[]>([]);
   const gpioQueueIndexRef = useRef(0);
   const metricIndexRef = useRef(0);
   const fieldValuesRef = useRef(fieldValues);
   fieldValuesRef.current = fieldValues;
+
+  const commitGpioInputs = useCallback((next: GpioInputState[]) => {
+    setGpioInputs((prev) => (sameGpioInputs(prev, next) ? prev : next));
+  }, []);
 
   const refreshConfig = useCallback(async (generation: number) => {
     if (generation !== generationRef.current) {
@@ -118,12 +153,12 @@ export function useDashboardLivePoll(
       configRef.current = config;
       gpioQueueRef.current = buildGpioQueue(config.gpios, GPIO_LIST);
       gpioQueueIndexRef.current = 0;
-      setMaxTorqueNm(config.maxTorqueNm);
-      setGpioInputs(gpioInputsFromConfig(config, gpioRawRef.current));
+      setMaxTorqueNm((prev) => (prev === config.maxTorqueNm ? prev : config.maxTorqueNm));
+      commitGpioInputs(gpioInputsFromConfig(config, gpioRawRef.current));
     } catch {
       // keep previous GPIO snapshot — do not wipe the dashboard
     }
-  }, []);
+  }, [commitGpioInputs]);
 
   const runSlot = useCallback(async (slot: Slot, generation: number) => {
     if (generation !== generationRef.current) {
@@ -149,7 +184,7 @@ export function useDashboardLivePoll(
         const scale = configRef.current?.maxTorqueNm ?? undefined;
         const value = parseTorqueReply(raw, scale);
         if (value !== null && generation === generationRef.current) {
-          setTorqueNm(value);
+          setTorqueNm((prev) => (prev === value ? prev : value));
         }
       } catch {
         // keep previous sample
@@ -163,7 +198,7 @@ export function useDashboardLivePoll(
       try {
         const patch = await pollDashboardMetric(key);
         if (generation === generationRef.current) {
-          setMetrics((prev) => ({ ...prev, ...patch }));
+          setMetrics((prev) => (sameMetrics(prev, patch) ? prev : { ...prev, ...patch }));
         }
       } catch {
         // keep previous metrics
@@ -190,7 +225,7 @@ export function useDashboardLivePoll(
         }
       }
       if (generation === generationRef.current) {
-        setGpioInputs(gpioInputsFromConfig(config, gpioRawRef.current));
+        commitGpioInputs(gpioInputsFromConfig(config, gpioRawRef.current));
       }
     } else {
       const queue = gpioQueueRef.current;
@@ -203,35 +238,37 @@ export function useDashboardLivePoll(
             return;
           }
           gpioRawRef.current[gpio] = parseReplyNumber(rawStr);
-          setGpioInputs(gpioInputsFromConfig(config, gpioRawRef.current));
+          commitGpioInputs(gpioInputsFromConfig(config, gpioRawRef.current));
         } catch {
           // keep previous raw sample
         }
       }
     }
-  }, []);
+  }, [commitGpioInputs]);
 
   useEffect(() => {
     if (configRef.current) {
       const merged = mergeFieldConfig(configRef.current, fieldValues);
       configRef.current = merged;
       gpioQueueRef.current = buildGpioQueue(merged.gpios, GPIO_LIST);
-      setMaxTorqueNm(merged.maxTorqueNm);
-      setGpioInputs(gpioInputsFromConfig(merged, gpioRawRef.current));
+      setMaxTorqueNm((prev) => (prev === merged.maxTorqueNm ? prev : merged.maxTorqueNm));
+      commitGpioInputs(gpioInputsFromConfig(merged, gpioRawRef.current));
     }
-  }, [fieldValues]);
+  }, [fieldValues, commitGpioInputs]);
 
   useEffect(() => {
-    if (!connected || paused) {
+    if (!connected || paused || !pageVisible) {
       generationRef.current += 1;
       setPolling(false);
-      setTorqueNm(null);
-      setGpioInputs([]);
-      setMaxTorqueNm(null);
-      setMetrics(emptyDashboardMetrics());
-      positionDegRef.current = null;
-      configRef.current = null;
-      gpioRawRef.current = emptyGpioRaw();
+      if (!connected) {
+        setTorqueNm(null);
+        setGpioInputs([]);
+        setMaxTorqueNm(null);
+        setMetrics(emptyDashboardMetrics());
+        positionDegRef.current = null;
+        configRef.current = null;
+        gpioRawRef.current = emptyGpioRaw();
+      }
       slotRef.current = 0;
       gpioQueueRef.current = [];
       gpioQueueIndexRef.current = 0;
@@ -248,24 +285,30 @@ export function useDashboardLivePoll(
       if (generation !== generationRef.current) {
         return;
       }
+      const startedAt = performance.now();
       const slot = SLOT_ORDER[slotRef.current % SLOT_ORDER.length];
       slotRef.current += 1;
       await runSlot(slot, generation);
       if (generation === generationRef.current) {
-        rafRef.current = requestAnimationFrame(() => void runLoop());
+        const elapsed = performance.now() - startedAt;
+        const delay = Math.max(4, MIN_SLOT_PACE_MS - elapsed);
+        timerRef.current = window.setTimeout(() => void runLoop(), delay);
       }
     };
 
-    rafRef.current = requestAnimationFrame(() => void runLoop());
+    timerRef.current = window.setTimeout(() => void runLoop(), 0);
     const configId = window.setInterval(() => void refreshConfig(generation), CONFIG_POLL_MS);
 
     return () => {
       generationRef.current += 1;
-      cancelAnimationFrame(rafRef.current);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
       window.clearInterval(configId);
       setPolling(false);
     };
-  }, [connected, paused, refreshConfig, runSlot]);
+  }, [connected, paused, pageVisible, refreshConfig, runSlot]);
 
   return {
     positionDegRef,

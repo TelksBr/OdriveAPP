@@ -4,8 +4,11 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 const PWA_ICONS = [
   { src: 'favicon.svg', sizes: '48x48', type: 'image/svg+xml', purpose: 'any' },
-  { src: 'pwa/icon-any.svg', sizes: '192x192', type: 'image/svg+xml', purpose: 'any' },
-  { src: 'pwa/icon-maskable.svg', sizes: '512x512', type: 'image/svg+xml', purpose: 'maskable' },
+  { src: 'pwa/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+  { src: 'pwa/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+  { src: 'pwa/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+  { src: 'pwa/icon-any.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
+  { src: 'pwa/icon-maskable.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'maskable' },
 ] as const;
 
 export default defineConfig({
@@ -15,9 +18,17 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       injectRegister: false,
-      includeAssets: ['favicon.svg', 'icons.svg', 'pwa/icon-any.svg', 'pwa/icon-maskable.svg'],
+      includeAssets: [
+        'favicon.svg',
+        'icons.svg',
+        'pwa/icon-192.png',
+        'pwa/icon-512.png',
+        'pwa/icon-maskable-512.png',
+        'pwa/icon-any.svg',
+        'pwa/icon-maskable.svg',
+      ],
       manifest: {
         id: './',
         name: 'WheelForge Configurator',
@@ -62,7 +73,6 @@ export default defineConfig({
       workbox: {
         cleanupOutdatedCaches: true,
         clientsClaim: true,
-        skipWaiting: true,
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,svg,ico,json,woff2}'],
         globIgnores: [
@@ -70,6 +80,7 @@ export default defineConfig({
           '**/models/**/*.fbx',
           '**/models/**/*.jpg',
           '**/models/**/*.png',
+          '**/models/**/*.webp',
         ],
         runtimeCaching: [
           {
@@ -94,4 +105,19 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/three') || id.includes('node_modules/@react-three')) {
+            return 'three-vendor';
+          }
+          if (id.includes('node_modules/react-dom') || id.includes('node_modules/react/')) {
+            return 'react-vendor';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
 });

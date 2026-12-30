@@ -1,6 +1,12 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { isDesktopApp } from '../serial/nativeSerialBridge';
+
+async function tauriCore() {
+  return import('@tauri-apps/api/core');
+}
+
+async function tauriEvent() {
+  return import('@tauri-apps/api/event');
+}
 
 export interface NativeDfuDeviceInfo {
   name: string;
@@ -17,6 +23,7 @@ export interface DfuProgressPayload {
 export async function nativeDetectDfuDevice(): Promise<string | null> {
   if (!isDesktopApp()) return null;
   try {
+    const { invoke } = await tauriCore();
     const info = await invoke<NativeDfuDeviceInfo | null>('detect_dfu_device');
     if (info) {
       return info.name || 'STM32 BOOTLOADER';
@@ -35,6 +42,7 @@ export async function nativeFlashFirmware(
     throw new Error('Native DFU flasher is only available in Desktop App');
   }
 
+  const [{ invoke }, { listen }] = await Promise.all([tauriCore(), tauriEvent()]);
   let unlistenFn: (() => void) | null = null;
   try {
     unlistenFn = await listen<DfuProgressPayload>('dfu-progress', (event) => {

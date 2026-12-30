@@ -100,6 +100,7 @@ export const uiPt = {
   inputsInvertTrue: 'True',
   inputsMeterEmpty: '--',
   wheelModelLoading: 'carregando modelo…',
+  wheelViewerUnavailable: 'Visualizador 3D indisponível (Modo 2D ativo)',
   wheelLiveBadge: '⬤ live',
   centerWheelTitle:
     'Com volante no centro mecânico: captura centro FFB (axis.zeroenc!) e grava na EEPROM (sys.save!)',
@@ -429,6 +430,7 @@ export const uiEn = {
   inputsInvertTrue: 'True',
   inputsMeterEmpty: '--',
   wheelModelLoading: 'loading model…',
+  wheelViewerUnavailable: '3D viewer unavailable (2D mode active)',
   wheelLiveBadge: '⬤ live',
   centerWheelTitle:
     'With wheel at mechanical center: capture FFB center (axis.zeroenc!) and save to EEPROM (sys.save!)',
