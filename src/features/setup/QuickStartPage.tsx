@@ -296,12 +296,19 @@ export function QuickStartPage() {
     try {
       const result = await applyConfigField(field, value);
       const applied = result.applied['sys.vbusdiv'] ?? value;
-      dispatch({ type: 'set-field', path: 'sys.vbusdiv', value: applied, dirty: false });
-      dispatch({
-        type: 'append-log',
-        direction: 'info',
-        message: translate(locale, 'setupRecApplied'),
-      });
+      const keepDirty = result.hasFfbFields && !result.persistedFfb;
+      dispatch({ type: 'set-field', path: 'sys.vbusdiv', value: applied, dirty: keepDirty });
+      if (keepDirty) {
+        const msg = `sys.vbusdiv = ${applied} — ${translate(locale, 'applyLogFfbEepromFail')}`;
+        dispatch({ type: 'append-log', direction: 'error', message: msg });
+        toast(dispatch, msg, 'error');
+      } else {
+        dispatch({
+          type: 'append-log',
+          direction: 'info',
+          message: translate(locale, 'setupRecApplied'),
+        });
+      }
     } catch (error) {
       dispatch({
         type: 'append-log',

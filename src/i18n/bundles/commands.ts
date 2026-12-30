@@ -34,6 +34,9 @@ export const commandsPt: Record<string, string> = {
   'command.save-ffb.label': 'Salvar EEPROM FFB',
   'command.save-ffb.desc':
     'Persiste FFB, GPIO, filtros, vbusdiv e zeroofs na EEPROM emulada (flash S1+S2). Sem reboot.',
+  'command.save-odrive-live.label': 'Salvar NVM ODrive (sem reboot)',
+  'command.save-odrive-live.desc':
+    'Persiste NVM do ODrive (flash S10+S11) sem reiniciar a placa. Requer motor em IDLE.',
   'command.save-odrive.label': 'Salvar NVM ODrive',
   'command.save-odrive.desc':
     'Persiste motor/encoder/controlador/boot na NVM ODrive (flash S10+S11) e reinicia. Não é a EEPROM FFB.',
@@ -115,6 +118,9 @@ export const commandsEn: Record<string, string> = {
   'command.save-ffb.label': 'Save FFB EEPROM',
   'command.save-ffb.desc':
     'Persist FFB, GPIO, filters, vbusdiv and zeroofs to emulated EEPROM (flash S1+S2). No reboot.',
+  'command.save-odrive-live.label': 'Save ODrive NVM (no reboot)',
+  'command.save-odrive-live.desc':
+    'Persist ODrive NVM (flash S10+S11) without rebooting the board. Requires motor IDLE.',
   'command.save-odrive.label': 'Save ODrive NVM',
   'command.save-odrive.desc':
     'Persist motor/encoder/controller/boot flags to ODrive NVM (flash S10+S11) and reboot. Not FFB EEPROM.',
@@ -196,6 +202,9 @@ export const commandsEs: Record<string, string> = {
   'command.save-ffb.label': 'Guardar EEPROM FFB',
   'command.save-ffb.desc':
     'Guarda FFB, GPIO, filtros, vbusdiv y zeroofs en la EEPROM emulada (flash S1+S2). Sin reiniciar.',
+  'command.save-odrive-live.label': 'Guardar NVM ODrive (sin reinicio)',
+  'command.save-odrive-live.desc':
+    'Guarda NVM de ODrive (flash S10+S11) sin reiniciar la placa. Requiere motor en IDLE.',
   'command.save-odrive.label': 'Guardar NVM ODrive',
   'command.save-odrive.desc':
     'Guarda motor/encoder/controlador/inicio en la NVM ODrive (flash S10+S11) y reinicia. No es la EEPROM FFB.',

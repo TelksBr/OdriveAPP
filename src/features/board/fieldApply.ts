@@ -10,6 +10,37 @@ export interface ConfigApplyResult {
   hasOdriveFields: boolean;
 }
 
+export type OdriveNoRebootResult = 'ok' | 'unsupported' | 'failed';
+
+/**
+ * Persist ODrive NVM (S10/S11) WITHOUT rebooting via firmware `sys.savenvm!`.
+ * Caller must already hold `serialService.runAtomic()` with motor in IDLE.
+ */
+export async function persistOdriveNvmNoRebootNow(): Promise<OdriveNoRebootResult> {
+  try {
+    const raw = await serialService.commandNow('sys.savenvm!', true, 12000);
+    const normalized = normalizeReply(raw).trim().toUpperCase();
+    if (normalized === 'OK' || normalized.endsWith('OK')) {
+      return 'ok';
+    }
+    if (
+      normalized.includes('UNKNOWN') ||
+      normalized.includes('INVALID') ||
+      normalized.includes('NOT FOUND') ||
+      normalized === 'ERR'
+    ) {
+      return 'unsupported';
+    }
+    return 'failed';
+  } catch (error) {
+    const msg = error instanceof Error ? error.message.toUpperCase() : '';
+    if (msg.includes('TIMEOUT') || msg.includes('UNKNOWN') || msg.includes('INVALID')) {
+      return 'unsupported';
+    }
+    return 'failed';
+  }
+}
+
 /** Persist FFB wheel params to emulated EEPROM — does not reboot. */
 export async function persistFfbEeprom(opts?: { now?: boolean }): Promise<boolean> {
   if (opts?.now) {

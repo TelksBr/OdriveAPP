@@ -153,6 +153,7 @@ export const FIRMWARE_OPENFFBOARD_COMMANDS: FirmwareCommand[] = [
   { cls: 'sys', cmd: 'vext' },
   { cls: 'sys', cmd: 'heap' },
   { cls: 'sys', cmd: 'save' },
+  { cls: 'sys', cmd: 'savenvm' },
   { cls: 'sys', cmd: 'savestat' },
   { cls: 'sys', cmd: 'eetest' },
   { cls: 'sys', cmd: 'eedump' },

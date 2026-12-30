@@ -1,7 +1,8 @@
 import { HIGH_SIGNAL_PATHS } from '../../app/refreshPolicy';
 import { flatFields, getFieldByPath, type ConfigField } from '../config/fieldCatalog';
 import { normalizeReply, readCommandFor, readField, writeFieldNow } from './BoardProtocol';
-import { persistFfbEeprom } from './fieldApply';
+import { persistFfbEeprom, persistOdriveNvmNoRebootNow } from './fieldApply';
+import { pathsNeedReboot } from './rebootPolicy';
 import { serialService } from '../serial/SerialService';
 import { sleep } from '../../shared/sleep';
 
@@ -14,7 +15,7 @@ export type SaveProgress =
   | 'reconnecting'
   | 'reading_back';
 
-export type SaveOutcome = 'full' | 'ffb_only';
+export type SaveOutcome = 'full' | 'ffb_only' | 'no_reboot';
 
 export class SaveSequenceError extends Error {
   code: 'ffb_failed' | 'write_failed';
@@ -109,25 +110,51 @@ export async function unifiedSave({
   dirtyPaths,
   nvmPendingPaths,
   fieldValues,
+  forceReboot = false,
   onProgress,
 }: {
   dirtyPaths: string[];
   nvmPendingPaths: string[];
   fieldValues: Record<string, string>;
+  /** Force full `ss` + reboot even when paths normally support no-reboot save (e.g. Calibration Finalize). */
+  forceReboot?: boolean;
   onProgress?: (step: SaveProgress) => void;
 }): Promise<UnifiedSaveResult> {
   const pathsToWrite = [...new Set([...dirtyPaths, ...nvmPendingPaths])];
   const pending = editableDirtyFields(pathsToWrite);
   const hasOdriveWrites =
-    pending.some((field) => field.protocol === 'odrive') || nvmPendingPaths.length > 0;
-  const hasFfbWrites = pending.some((field) => field.protocol === 'openffboard');
+    pending.some((field) => field.protocol === 'odrive') ||
+    nvmPendingPaths.some((path) => {
+      const field = getFieldByPath(path);
+      return !field || field.protocol === 'odrive';
+    });
+  const requiresReboot =
+    hasOdriveWrites && (forceReboot || pathsNeedReboot(pathsToWrite));
+  // Always persist FFB EEPROM (sys.save!) before an ODrive NVM save OR
+  // when FFB fields changed OR when the user triggers Save with no tracked dirty
+  // paths — ensuring RAM-only FFB tweaks (vbusdiv, zeroenc, filters) are never lost.
+  const shouldPersistFfb =
+    hasOdriveWrites ||
+    pending.some((field) => field.protocol === 'openffboard') ||
+    pending.length === 0;
 
-  if (pending.length === 0 && !hasOdriveWrites) {
-    return { outcome: 'ffb_only', reconnected: true, ffbSaved: true, values: {} };
-  }
-
-  let ffbSaved = !hasFfbWrites;
+  let ffbSaved = !shouldPersistFfb;
   let wasClosedLoop = false;
+  let didReboot = false;
+
+  const tryRearmClosedLoop = async () => {
+    if (!wasClosedLoop) return;
+    try {
+      const errRaw = await serialService.commandNow('r axis0.error', true, 1200);
+      const axisErr = Number.parseInt(normalizeReply(errRaw).trim(), 10);
+      if (axisErr === 0) {
+        await serialService.writeOdriveNow('w axis0.requested_state 8', false);
+        await sleep(150);
+      }
+    } catch {
+      // Leave motor safely in IDLE if re-arm check fails
+    }
+  };
 
   await serialService.runAtomic(async () => {
     try {
@@ -153,7 +180,7 @@ export async function unifiedSave({
       }
     }
 
-    if (hasFfbWrites) {
+    if (shouldPersistFfb) {
       onProgress?.('persisting_ffb');
       ffbSaved = await persistFfbEeprom({ now: true });
       if (!ffbSaved) {
@@ -162,22 +189,24 @@ export async function unifiedSave({
     }
 
     if (!hasOdriveWrites) {
-      if (wasClosedLoop) {
-        try {
-          const errRaw = await serialService.commandNow('r axis0.error', true, 1200);
-          const axisErr = Number.parseInt(normalizeReply(errRaw).trim(), 10);
-          if (axisErr === 0) {
-            await serialService.writeOdriveNow('w axis0.requested_state 8', false);
-            await sleep(150);
-          }
-        } catch {
-          // Leave motor safely in IDLE if re-arm check fails
-        }
-      }
+      await tryRearmClosedLoop();
       return;
     }
 
     onProgress?.('persisting_odrive');
+    if (!requiresReboot) {
+      const noRebootResult = await persistOdriveNvmNoRebootNow();
+      if (noRebootResult === 'ok') {
+        await tryRearmClosedLoop();
+        return;
+      }
+      if (noRebootResult === 'failed') {
+        throw new SaveSequenceError('sys.savenvm! (ODrive NVM) failed', 'write_failed');
+      }
+      // Older firmware without sys.savenvm!: fall back transparently to ss + reboot.
+    }
+
+    didReboot = true;
     await serialService.commandNow('ss', false);
     await sleep(500);
 
@@ -185,10 +214,15 @@ export async function unifiedSave({
     await serialService.disconnect().catch(() => undefined);
   });
 
-  if (!hasOdriveWrites) {
+  if (!didReboot) {
     onProgress?.('reading_back');
     const values = await readFieldsAfterSave(pathsToWrite);
-    return { outcome: 'ffb_only', reconnected: true, ffbSaved, values };
+    return {
+      outcome: hasOdriveWrites ? 'no_reboot' : 'ffb_only',
+      reconnected: true,
+      ffbSaved,
+      values,
+    };
   }
 
   await sleep(5000);

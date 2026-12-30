@@ -56,3 +56,17 @@ describe('recommendVbusCal', () => {
     expect(rec?.summaryKey).toBe('setupRecVbusNextPower');
   });
 });
+
+describe('recommendPower brake ramp safety margin', () => {
+  test('leaves >= 2 V headroom above nominal PSU to prevent idle brake resistor heating', () => {
+    for (const v of [24, 36]) {
+      const rec = getRecommendationsForStep('power', ctx({ nominalVbusV: v }));
+      const rampStart = Number(rec?.values['config.dc_bus_overvoltage_ramp_start']);
+      const rampEnd = Number(rec?.values['config.dc_bus_overvoltage_ramp_end']);
+      const ov = Number(rec?.values['config.dc_bus_overvoltage_trip_level']);
+      expect(rampStart - v).toBeGreaterThanOrEqual(2.0);
+      expect(rampEnd - rampStart).toBeGreaterThanOrEqual(2.0);
+      expect(ov - rampEnd).toBeGreaterThanOrEqual(1.5);
+    }
+  });
+});

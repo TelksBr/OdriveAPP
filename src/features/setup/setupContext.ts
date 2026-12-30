@@ -122,9 +122,9 @@ function recommendPower(ctx: SetupContext): StepRecommendations | null {
   }
 
   const uv = round1(Math.max(5, v - 5));
-  const ov = round1(v + 5);
-  const rampStart = round1(v + 0.5);
-  const rampEnd = round1(Math.min(v + 3, ov - 0.5));
+  const ov = round1(v + 7);
+  const rampStart = round1(v + 2.5);
+  const rampEnd = round1(Math.min(v + 5.0, ov - 1.5));
 
   const values: Record<string, string> = {
     'config.dc_bus_undervoltage_trip_level': String(uv),

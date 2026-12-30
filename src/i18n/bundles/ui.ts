@@ -301,6 +301,8 @@ export const uiPt = {
   saveSerialRequired: 'Conecte a serial na topbar antes de salvar.',
   toastSaveComplete: 'Save completo + re-leitura OK',
   toastSaveFfbOnly: 'FFB EEPROM gravada — sem reboot NVM',
+  toastSaveNoReboot: 'Flash gravada (FFB + ODrive) sem reiniciar!',
+  saveAndReboot: 'Salvar e Reiniciar',
   saveFfbWarn: 'ODrive NVM gravada e placa reiniciada, mas sys.save! (FFB EEPROM) falhou — verifique sys.savestat?',
   saveBootFlagsClamped:
     'pre_calibrated e closed loop no boot foram desativados antes de gravar — calibração incompleta. Use Finalizar após motor+encoder cal.',
@@ -631,6 +633,8 @@ export const uiEn = {
   saveSerialRequired: 'Connect serial in the topbar before saving.',
   toastSaveComplete: 'Save complete + re-read OK',
   toastSaveFfbOnly: 'FFB EEPROM saved — no NVM reboot',
+  toastSaveNoReboot: 'Flash saved (FFB + ODrive) without reboot!',
+  saveAndReboot: 'Save & Reboot',
   saveFfbWarn: 'ODrive NVM saved and board rebooted, but sys.save! (FFB EEPROM) failed — check sys.savestat?',
   saveBootFlagsClamped:
     'pre_calibrated and boot closed loop were turned off before save — cal incomplete. Use Finalize after motor+encoder cal.',

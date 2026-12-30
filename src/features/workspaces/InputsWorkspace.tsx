@@ -173,19 +173,26 @@ export function InputsWorkspace() {
         : [];
       const entries = [...channelEntries, ...thermistorEntries];
       const result = await applyConfigFields(entries);
+      const ffbFailed = result.hasFfbFields && !result.persistedFfb;
       for (const [path, applied] of Object.entries(result.applied)) {
-        dispatch({ type: 'set-field', path, value: applied, dirty: false });
+        const f = getFieldByPath(path);
+        const keepDirty = ffbFailed && f?.protocol === 'openffboard';
+        dispatch({ type: 'set-field', path, value: applied, dirty: keepDirty });
       }
       const suffix = result.persistedFfb
         ? translate(state.locale, 'applyLogFfbEepromOk')
         : result.hasFfbFields
           ? translate(state.locale, 'applyLogFfbEepromFail')
           : translate(state.locale, 'applyLogOdriveRam');
+      const logMsg = `${translate(state.locale, 'logGpioApplied', { n: channel.gpio })} — ${suffix}`;
       dispatch({
         type: 'append-log',
-        direction: 'rx',
-        message: `${translate(state.locale, 'logGpioApplied', { n: channel.gpio })} — ${suffix}`,
+        direction: ffbFailed ? 'error' : 'rx',
+        message: logMsg,
       });
+      if (ffbFailed) {
+        toast(dispatch, logMsg, 'error');
+      }
     } catch (error) {
       dispatch({ type: 'append-log', direction: 'error', message: error instanceof Error ? error.message : String(error) });
     } finally {

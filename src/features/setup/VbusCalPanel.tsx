@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAppState } from '../../app/AppState';
 import { translate } from '../../i18n/messages';
+import { toast } from '../../shared/toastActions';
 import { applyConfigField } from '../board/fieldApply';
 import { fieldByPath } from '../calibration/calibrationPresets';
 import { useVbusLivePoll } from './useVbusLivePoll';
@@ -41,7 +42,13 @@ export function VbusCalPanel({ active, onVbusReading, onMultimeterV }: VbusCalPa
         const result = await applyConfigField(field, value);
         const applied = result.applied['sys.vbusdiv'] ?? value;
         setVbusdiv(applied);
-        dispatch({ type: 'set-field', path: 'sys.vbusdiv', value: applied, dirty: false });
+        const keepDirty = result.hasFfbFields && !result.persistedFfb;
+        dispatch({ type: 'set-field', path: 'sys.vbusdiv', value: applied, dirty: keepDirty });
+        if (keepDirty) {
+          const msg = `sys.vbusdiv = ${applied} — ${translate(locale, 'applyLogFfbEepromFail')}`;
+          dispatch({ type: 'append-log', direction: 'error', message: msg });
+          toast(dispatch, msg, 'error');
+        }
       } catch (error) {
         dispatch({
           type: 'append-log',

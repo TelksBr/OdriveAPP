@@ -5,6 +5,7 @@ import { useAppState } from '../../app/AppState';
 import { translate } from '../../i18n/messages';
 import type { Locale } from '../../i18n/messages';
 import { axisStateLabel, localizeOptionLabel } from '../../i18n/fieldMeta';
+import { toast } from '../../shared/toastActions';
 import { getFieldHelp } from './fieldHelp';
 import { getFieldEditState } from './fieldEditState';
 import { formatFieldValidationError, validateFieldInput } from './fieldValidation';
@@ -72,7 +73,7 @@ function EditableRow({ field }: { field: ConfigField }) {
   const inert = editState === 'inert';
   const partial = editState === 'partial';
   const disabled = !state.connected || state.busy || inert;
-  const validationError = validateFieldInput(field, value);
+  const validationError = validateFieldInput(field, value, state.fieldValues);
 
   async function handleWrite() {
     if (validationError) {
@@ -90,8 +91,13 @@ function EditableRow({ field }: { field: ConfigField }) {
       } else {
         message += ` — ${translate(state.locale, 'applyLogOdriveRam')}`;
       }
-      dispatch({ type: 'append-log', direction: 'rx', message });
-      dispatch({ type: 'set-field', path: field.path, value: applied, dirty: false });
+      dispatch({ type: 'append-log', direction: result.hasFfbFields && !result.persistedFfb ? 'error' : 'rx', message });
+      // Only clear dirty on OpenFFBoard fields if EEPROM sys.save! actually succeeded.
+      const keepDirty = result.hasFfbFields && !result.persistedFfb;
+      dispatch({ type: 'set-field', path: field.path, value: applied, dirty: keepDirty });
+      if (keepDirty) {
+        toast(dispatch, message, 'error');
+      }
       if (result.hasOdriveFields) {
         markOdriveRamPending(dispatch, field);
       }

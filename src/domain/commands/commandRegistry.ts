@@ -115,6 +115,14 @@ export const boardCommands: BoardCommand[] = [
     timeoutMs: 5000,
   },
   {
+    id: 'save-odrive-live',
+    label: 'Save ODrive NVM (no reboot)',
+    command: 'sys.savenvm!',
+    category: 'system',
+    description: 'Persist ODrive NVM (flash S10+S11) without rebooting. Requires motor IDLE.',
+    timeoutMs: 12000,
+  },
+  {
     id: 'save-odrive',
     label: 'Save ODrive NVM',
     command: 'ss',

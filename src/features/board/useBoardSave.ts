@@ -5,6 +5,8 @@ import { unifiedSave, type SaveProgress } from './unifiedSave';
 import { assessCalibrationIntegrity, parseAxisError, shouldBlockSave } from '../calibration/calibrationIntegrity';
 import { toast, toastSticky, toastStickyClose } from '../../shared/toastActions';
 import { countSavePending } from './persistPending';
+import { pathsNeedReboot } from './rebootPolicy';
+import { checkBrakeRampSafety, formatFieldValidationError } from '../config/fieldValidation';
 
 const SAVE_STICKY_ID = 'save-progress';
 
@@ -50,6 +52,13 @@ export function useBoardSave() {
     if (state.busy) {
       return false;
     }
+    const rampError = checkBrakeRampSafety(state.fieldValues);
+    if (rampError) {
+      const msg = `Brake ramp unsafe: ${formatFieldValidationError(rampError)}`;
+      dispatch({ type: 'append-log', direction: 'error', message: msg });
+      toast(dispatch, msg, 'error');
+      return false;
+    }
     const integrity = assessCalibrationIntegrity(state.fieldValues, state.dirtyPaths, state.nvmPendingPaths);
     if (shouldBlockSave(integrity)) {
       for (const key of integrity.blockers) {
@@ -78,7 +87,9 @@ export function useBoardSave() {
         },
       });
       toastStickyClose(dispatch, SAVE_STICKY_ID);
-      const savedOk = Boolean(result.values) && (result.outcome === 'ffb_only' || result.reconnected);
+      const savedOk =
+        Boolean(result.values) &&
+        (result.outcome === 'ffb_only' || result.outcome === 'no_reboot' || result.reconnected);
       if (savedOk && result.values) {
         for (const [path, value] of Object.entries(result.values)) {
           dispatch({ type: 'set-field', path, value, dirty: false });
@@ -100,10 +111,13 @@ export function useBoardSave() {
             }),
           });
         } else {
-          const msg = translate(
-            state.locale,
-            result.outcome === 'ffb_only' ? 'toastSaveFfbOnly' : 'toastSaveComplete',
-          );
+          const msgKey =
+            result.outcome === 'ffb_only'
+              ? 'toastSaveFfbOnly'
+              : result.outcome === 'no_reboot'
+                ? 'toastSaveNoReboot'
+                : 'toastSaveComplete';
+          const msg = translate(state.locale, msgKey);
           dispatch({
             type: 'append-log',
             direction: 'info',
@@ -135,9 +149,11 @@ export function useBoardSave() {
     }
   }, [dispatch, state.busy, state.connected, state.dirtyPaths, state.fieldValues, state.locale, state.nvmPendingPaths]);
 
+  const needsReboot = pathsNeedReboot([...state.dirtyPaths, ...state.nvmPendingPaths]);
+
   function saveButtonLabel(): string {
     if (!saveProgress) {
-      return translate(state.locale, 'save');
+      return translate(state.locale, needsReboot ? 'saveAndReboot' : 'save');
     }
     return `⏳ ${translate(state.locale, saveProgressKey[saveProgress])}`;
   }

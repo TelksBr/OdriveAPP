@@ -184,6 +184,7 @@ export async function applyPostCalibrationPresetAndSave(
       ...Object.fromEntries(preset.map((e) => [e.path, entryToFieldValue(e)])),
       ...Object.fromEntries(FFB_CONTROLLER_MODE_WRITES.map((entry) => [entry.path, entry.value])),
     },
+    forceReboot: true,
     onProgress,
   });
 
